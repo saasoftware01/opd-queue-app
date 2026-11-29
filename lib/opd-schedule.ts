@@ -1,4 +1,5 @@
 import { getClinicDateString, getClinicDateTimeParts } from '@/lib/clinic-day';
+import { PATIENT_CANCELLATION_CUTOFF_MINUTES } from '@/lib/opd-booking-limits';
 import type { DoctorSlot } from '@/lib/types';
 
 export const OPD_SHIFTS = ['Morning', 'Afternoon', 'Evening', 'Night'] as const;
@@ -148,6 +149,29 @@ export function isDoctorSlotPastEnd(
   return startMinutes < endMinutes
     ? currentMinutes >= endMinutes
     : currentMinutes >= endMinutes && currentMinutes < startMinutes;
+}
+
+export function isPatientCancellationClosed(
+  slot: Pick<DoctorSlot, 'start_time'>,
+  bookingDate: string,
+  now = new Date()
+): boolean {
+  if (bookingDate !== getClinicDateString(now)) return false;
+
+  const { hour, minute } = getClinicDateTimeParts(now);
+  const [startHour, startMinute] = slot.start_time.slice(0, 5).split(':').map(Number);
+  if (
+    !Number.isInteger(startHour)
+    || !Number.isInteger(startMinute)
+    || startHour < 0
+    || startHour > 23
+    || startMinute < 0
+    || startMinute > 59
+  ) {
+    return true;
+  }
+
+  return hour * 60 + minute >= startHour * 60 + startMinute - PATIENT_CANCELLATION_CUTOFF_MINUTES;
 }
 
 export function getPreferredDoctorSlot(

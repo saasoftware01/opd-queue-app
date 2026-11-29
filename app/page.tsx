@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import type { Session } from '@supabase/supabase-js';
 import { AlertCircle, KeyRound, LoaderCircle, ShieldCheck, Stethoscope } from 'lucide-react';
 import { isValidPassword, PASSWORD_PATTERN, PASSWORD_REQUIREMENT } from '@/lib/password-policy';
+import PasswordInput from '@/app/components/PasswordInput';
 
 type RecoveryState = 'checking' | 'reset' | 'complete' | 'invalid';
 
@@ -228,9 +229,8 @@ export default function RootPage() {
             <form onSubmit={handlePasswordUpdate} className="mt-7 space-y-4">
               <div>
                 <label htmlFor="root-new-password" className="mb-1.5 block text-sm font-medium text-slate-300">New password</label>
-                <input
+                <PasswordInput
                   id="root-new-password"
-                  type="password"
                   autoComplete="new-password"
                   minLength={8}
                   pattern={PASSWORD_PATTERN}
@@ -239,13 +239,13 @@ export default function RootPage() {
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
                   className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-white outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-400/20"
+                  toggleClassName="absolute inset-y-0 right-0 inline-flex items-center px-3 text-slate-400 transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
                 />
               </div>
               <div>
                 <label htmlFor="root-confirm-password" className="mb-1.5 block text-sm font-medium text-slate-300">Confirm new password</label>
-                <input
+                <PasswordInput
                   id="root-confirm-password"
-                  type="password"
                   autoComplete="new-password"
                   minLength={8}
                   pattern={PASSWORD_PATTERN}
@@ -254,6 +254,7 @@ export default function RootPage() {
                   value={confirmPassword}
                   onChange={(event) => setConfirmPassword(event.target.value)}
                   className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-white outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-400/20"
+                  toggleClassName="absolute inset-y-0 right-0 inline-flex items-center px-3 text-slate-400 transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
                 />
               </div>
               <p className="text-xs leading-5 text-slate-400">{PASSWORD_REQUIREMENT}</p>

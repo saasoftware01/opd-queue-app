@@ -242,6 +242,7 @@ export default function ReceptionDeskPage() {
     const url = new URL('/book', window.location.origin);
     url.searchParams.set('clinic_id', currentDoctor.clinic_id);
     url.searchParams.set('doctor_id', currentDoctor.id);
+    url.searchParams.set('booking_source', 'clinic_qr_walkin');
     return url.toString();
   }, [currentDoctor]);
 
@@ -860,6 +861,7 @@ export default function ReceptionDeskPage() {
           {
             patient_name: patientName.trim(),
             phone_number: phoneNumber.trim(),
+            booking_source: 'reception_walkin',
             patient_age: age,
             patient_gender: patientGender,
             department_id: currentDoctor.department_id,
@@ -913,6 +915,7 @@ export default function ReceptionDeskPage() {
         .insert([{
           patient_name: 'Walk-in Patient',
           phone_number: null,
+          booking_source: 'reception_walkin',
           patient_age: null,
           patient_gender: null,
           department_id: currentDoctor.department_id,
@@ -1478,37 +1481,36 @@ export default function ReceptionDeskPage() {
         )}
 
         {currentDoctor && (
-          <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <label htmlFor="reception-slot-select" className="block text-xs font-bold uppercase tracking-wide text-slate-600">
-                Active OPD shift
-              </label>
-              <p className="mt-1 text-xs text-slate-500">
-                Queue actions are limited to the selected shift.
-              </p>
-            </div>
+          <div className="mb-6 flex min-w-0 items-center">
             {currentDoctor.slots.length > 0 ? (
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                <select
-                  id="reception-slot-select"
-                  value={selectedSlotId}
-                  onChange={(event) => setSelectedSlotId(event.target.value)}
-                  className="min-w-56 rounded-xl border border-slate-300 bg-slate-50 px-4 py-2.5 text-sm font-semibold text-slate-900 focus:border-blue-500 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                >
-                  {currentDoctor.slots.map((slot) => (
-                    <option key={slot.id} value={slot.id}>
-                      {slot.slot_name} ({formatDoctorSlotTiming(slot)})
-                    </option>
-                  ))}
-                </select>
-                {currentSlot && (
-                  <span className="text-xs font-semibold text-slate-500">
-                    Today&apos;s queue · {currentSlot.slot_name}
-                  </span>
-                )}
+              <div
+                role="group"
+                aria-label={`${currentDoctor.name} OPD shifts`}
+                className="grid w-full min-w-0 grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm sm:flex sm:w-fit sm:max-w-full sm:flex-wrap sm:gap-2"
+              >
+                {currentDoctor.slots.map((slot) => (
+                  <button
+                    key={slot.id}
+                    type="button"
+                    aria-pressed={selectedSlotId === slot.id}
+                    onClick={() => setSelectedSlotId(slot.id)}
+                    className={`flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-2 py-2.5 text-center text-xs transition-colors sm:flex-row sm:gap-2 sm:px-4 sm:text-sm ${
+                      selectedSlotId === slot.id
+                        ? 'bg-blue-600 text-white shadow-sm'
+                        : 'text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="font-bold">{slot.slot_name}</span>
+                    <span className={`whitespace-nowrap text-[10px] sm:text-xs ${selectedSlotId === slot.id ? 'text-blue-100' : 'text-slate-500'}`}>
+                      {formatDoctorSlotTiming(slot)}
+                    </span>
+                  </button>
+                ))}
               </div>
             ) : (
-              <p className="text-sm font-semibold text-amber-700">Configure at least one OPD shift in the doctor profile.</p>
+              <p className="text-sm font-semibold text-amber-700">
+                Configure at least one OPD shift in the doctor profile.
+              </p>
             )}
           </div>
         )}

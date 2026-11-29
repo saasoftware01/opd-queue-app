@@ -28,9 +28,9 @@ const privacySections = [
       'Online payments are processed through Razorpay. MediQueue receives payment status and related transaction identifiers needed to confirm the booking. Confirm the payment provider’s current privacy terms and the exact payment data retained by the service before publishing this policy.',
   },
   {
-    title: '6. Retention and requests',
+    title: '6. Retention and deletion requests',
     content:
-      'Information is retained to operate the service and meet applicable operational or legal requirements. The final policy should state specific retention periods and deletion procedures. For questions or requests to access or correct booking information, contact the clinic that manages the booking or the MediQueue administrator.',
+      'Patients can request account deletion from the patient portal. The account remains recoverable for 30 days; signing in or verifying the registered mobile number by WhatsApp OTP during that period restores it. Deletion requests are unavailable while the patient has a waiting or in-consultation token. After the grace period, account contact details and historical ticket contact details are anonymized. Token, queue, and payment records are retained as needed for service operations and applicable requirements, and a SHA-256 phone hash is retained to enforce daily booking limits. For questions or requests to access or correct booking information, contact the clinic that manages the booking or the MediQueue administrator.',
   },
   {
     title: '7. Safeguards and changes',

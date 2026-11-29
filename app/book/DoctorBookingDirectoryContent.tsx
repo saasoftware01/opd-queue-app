@@ -7,18 +7,25 @@ import type { User as SupabaseUser } from '@supabase/supabase-js';
 import { patientSupabase } from '@/lib/supabase/patient-client';
 import IndianCityField from '@/app/components/IndianCityField';
 import VerifiedPhoneEditor from '@/app/components/VerifiedPhoneEditor';
+import PasswordInput from '@/app/components/PasswordInput';
 import { getCanonicalIndianCity, matchesIndianCity } from '@/lib/indian-cities';
 import {
   formatCompactOpdSessions,
   formatDoctorSlotTiming,
   formatOpdSessions,
   getOpdSessions,
+  isPatientCancellationClosed,
   isDoctorSlotPastEnd,
   OpdSession,
 } from '@/lib/opd-schedule';
 import type { DoctorSlot } from '@/lib/types';
 import { isValidPassword, PASSWORD_PATTERN, PASSWORD_REQUIREMENT } from '@/lib/password-policy';
 import { getClinicDateString, getClinicDateTimeParts } from '@/lib/clinic-day';
+import {
+  DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE,
+  MAX_SELF_SERVICE_BOOKINGS_PER_DAY,
+  SELF_SERVICE_DAILY_LIMIT_MESSAGE,
+} from '@/lib/opd-booking-limits';
 import { 
   Search, 
   Stethoscope, 
@@ -42,6 +49,7 @@ import {
   Copy,
   Check,
   LogOut,
+  Trash2,
   ChevronDown,
   History as HistoryIcon,
   UserRound,
@@ -362,6 +370,14 @@ function getErrorMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function formatAccountPurgeDate(value: string): string {
+  return new Date(value).toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
 async function fetchSharedTrackingSnapshot(credential: string): Promise<SharedTrackingSnapshot> {
   const separator = credential.indexOf('.');
   if (separator <= 0) throw new Error('This shared tracking link is invalid.');
@@ -477,6 +493,9 @@ function DoctorBookingDirectoryContent() {
   const searchParams = useSearchParams();
   const urlClinicId = searchParams?.get('clinic_id') || null;
   const urlDoctorId = searchParams?.get('doctor_id') || null;
+  const bookingSource = searchParams?.get('booking_source') === 'clinic_qr_walkin'
+    ? 'clinic_qr_walkin'
+    : 'patient_online';
   const urlTrackingCredential = searchParams?.get('ticket_id') || null;
   const credentialSeparator = urlTrackingCredential?.indexOf('.') ?? -1;
   const urlTicketId = urlTrackingCredential
@@ -548,8 +567,13 @@ function DoctorBookingDirectoryContent() {
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authNotice, setAuthNotice] = useState('');
+  const [patientAccountToast, setPatientAccountToast] = useState('');
+  const [patientOtpScheduledDeletionAt, setPatientOtpScheduledDeletionAt] = useState<string | null>(null);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showPatientLogoutConfirmation, setShowPatientLogoutConfirmation] = useState(false);
+  const [showPatientDeleteConfirmation, setShowPatientDeleteConfirmation] = useState(false);
+  const [patientDeleteLoading, setPatientDeleteLoading] = useState(false);
+  const [patientDeleteError, setPatientDeleteError] = useState('');
   const [showPatientPhoneEditor, setShowPatientPhoneEditor] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const patientAccountProfileUserIdRef = useRef<string | null>(null);
@@ -784,6 +808,12 @@ function DoctorBookingDirectoryContent() {
   }, [referralCopyMessage]);
 
   useEffect(() => {
+    if (!patientAccountToast) return;
+    const timeout = window.setTimeout(() => setPatientAccountToast(''), 8000);
+    return () => window.clearTimeout(timeout);
+  }, [patientAccountToast]);
+
+  useEffect(() => {
     if (!showProfileMenu) return;
 
     const closeProfileMenuOnOutsideClick = (event: PointerEvent) => {
@@ -996,7 +1026,7 @@ function DoctorBookingDirectoryContent() {
     phoneNumber: string,
     purpose: 'registration' | 'password_reset',
     fallbackError: string
-  ) => {
+  ): Promise<string | null> => {
     const response = await fetch('/api/auth/whatsapp/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1026,6 +1056,9 @@ function DoctorBookingDirectoryContent() {
       ? Math.max(1, Math.ceil(result.resendAfterSeconds))
       : 60;
     rememberPatientOtpCooldown(phoneNumber, resendAfterSeconds);
+    return isObjectRecord(result) && typeof result.scheduledDeletionAt === 'string'
+      ? result.scheduledDeletionAt
+      : null;
   };
 
   const handlePatientAuth = async (e: React.FormEvent) => {
@@ -1077,6 +1110,22 @@ function DoctorBookingDirectoryContent() {
         }
 
         if (!sessionData.user) throw new Error('Unable to sign in. Please try again.');
+        if (!sessionData.session?.access_token) throw new Error('The sign-in session was invalid.');
+        const restoreResponse = await fetch('/api/patient/account/restore', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${sessionData.session.access_token}` },
+        });
+        const restoreResult: unknown = await restoreResponse.json();
+        if (!restoreResponse.ok) {
+          const message = isObjectRecord(restoreResult) && typeof restoreResult.error === 'string'
+            ? restoreResult.error
+            : 'Unable to verify your account recovery status.';
+          const { error: signOutError } = await patientSupabase.auth.signOut({ scope: 'local' });
+          if (signOutError) console.error('Signing out after patient account recovery failure failed:', signOutError);
+          throw new Error(message);
+        }
+        const accountRestored = isObjectRecord(restoreResult) && restoreResult.restored === true;
+        if (accountRestored) setPatientAccountToast('Welcome back! Your account has been restored.');
         applyAuthenticatedUser(sessionData.user);
       } else {
         if (!isValidPassword(authPassword)) throw new Error(PASSWORD_REQUIREMENT);
@@ -1091,11 +1140,12 @@ function DoctorBookingDirectoryContent() {
         const referralCode = referralProgramEnabled ? patientReferralCode.trim().toUpperCase() : '';
 
         if (!patientOtpSent) {
-          await requestPatientOtp(
+          const scheduledDeletionAt = await requestPatientOtp(
             cleanPhone,
             'registration',
             'Unable to send a verification code. Please try again.'
           );
+          setPatientOtpScheduledDeletionAt(scheduledDeletionAt);
           setPatientOtpPurpose('registration');
           setPatientOtpSent(true);
           setAuthNotice(`A verification code was sent to +91 ${cleanPhone}.`);
@@ -1126,33 +1176,65 @@ function DoctorBookingDirectoryContent() {
           throw new Error(message);
         }
 
-        const { data, error } = await patientSupabase.auth.signUp({
-          email: authEmail.trim(),
-          password: authPassword,
-          options: {
-            data: {
-              account_type: 'patient',
-              full_name: patientName.trim(),
-              phone: cleanPhone,
-              referred_by: referralCode || null,
+        const accountWasRestored = isObjectRecord(verifyResult) && verifyResult.restored === true;
+        if (accountWasRestored) {
+          const loginResponse = await fetch('/api/auth/patient/password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ phoneNumber: cleanPhone, password: authPassword }),
+          });
+          const loginResult: unknown = await loginResponse.json();
+          if (!loginResponse.ok) {
+            const message = isObjectRecord(loginResult) && typeof loginResult.error === 'string'
+              ? loginResult.error
+              : 'Your account was restored, but automatic sign-in failed. Please sign in with your mobile number.';
+            throw new Error(message);
+          }
+          if (
+            !isObjectRecord(loginResult)
+            || !isObjectRecord(loginResult.session)
+            || typeof loginResult.session.access_token !== 'string'
+            || typeof loginResult.session.refresh_token !== 'string'
+          ) {
+            throw new Error('The restored account sign-in response was invalid.');
+          }
+          const { data, error } = await patientSupabase.auth.setSession({
+            access_token: loginResult.session.access_token,
+            refresh_token: loginResult.session.refresh_token,
+          });
+          if (error) throw error;
+          if (!data.user) throw new Error('Unable to sign in to the restored account.');
+          applyAuthenticatedUser(data.user);
+          setPatientAccountToast('Welcome back! Your account has been restored.');
+        } else {
+          const { data, error } = await patientSupabase.auth.signUp({
+            email: authEmail.trim(),
+            password: authPassword,
+            options: {
+              data: {
+                account_type: 'patient',
+                full_name: patientName.trim(),
+                phone: cleanPhone,
+                referred_by: referralCode || null,
+              },
             },
-          },
-        });
-        if (error) throw error;
-        if (!data.user) throw new Error('Unable to create your account. Please try again.');
-        if (data.user.identities?.length === 0) {
-          throw new Error('This email is already registered. Please sign in instead.');
-        }
+          });
+          if (error) throw error;
+          if (!data.user) throw new Error('Unable to create your account. Please try again.');
+          if (data.user.identities?.length === 0) {
+            throw new Error('This email is already registered. Please sign in instead.');
+          }
 
-        if (!data.session) {
-          setAuthPassword('');
-          setPatientOtp('');
-          setPatientOtpSent(false);
-          setPatientOtpPurpose(null);
-          setAuthNotice('Account created. Check your email to confirm your account, then sign in to continue.');
-          return;
+          if (!data.session) {
+            setAuthPassword('');
+            setPatientOtp('');
+            setPatientOtpSent(false);
+            setPatientOtpPurpose(null);
+            setAuthNotice('Account created. Check your email to confirm your account, then sign in to continue.');
+            return;
+          }
+          applyAuthenticatedUser(data.user);
         }
-        applyAuthenticatedUser(data.user);
       }
 
       setAuthEmail('');
@@ -1162,6 +1244,7 @@ function DoctorBookingDirectoryContent() {
       setPatientOtp('');
       setPatientOtpSent(false);
       setPatientOtpPurpose(null);
+      setPatientOtpScheduledDeletionAt(null);
       setShowAuthModal(false);
     } catch (err: unknown) {
       setAuthError(getErrorMessage(err, 'Authentication failed. Please check your details.'));
@@ -1192,7 +1275,7 @@ function DoctorBookingDirectoryContent() {
     setAuthError('');
     setAuthNotice('');
     try {
-      await requestPatientOtp(
+      const scheduledDeletionAt = await requestPatientOtp(
         cleanPhone,
         patientOtpPurpose,
         patientOtpPurpose === 'registration'
@@ -1200,6 +1283,7 @@ function DoctorBookingDirectoryContent() {
           : 'Unable to send a password-reset code.'
       );
       setPatientOtp('');
+      setPatientOtpScheduledDeletionAt(scheduledDeletionAt);
       setAuthNotice(
         patientOtpPurpose === 'registration'
           ? `A verification code was sent to +91 ${cleanPhone}.`
@@ -1277,6 +1361,60 @@ function DoctorBookingDirectoryContent() {
     setShowProfileMenu(false);
     setAuthError('');
     setShowPatientLogoutConfirmation(true);
+  };
+
+  const handlePatientAccountDeletionRequest = () => {
+    setShowProfileMenu(false);
+    setPatientDeleteError('');
+    setShowPatientDeleteConfirmation(true);
+  };
+
+  const confirmPatientAccountDeletion = async () => {
+    setPatientDeleteLoading(true);
+    setPatientDeleteError('');
+    try {
+      const { data: { session }, error: sessionError } = await patientSupabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!session?.access_token) throw new Error('Sign in again before scheduling account deletion.');
+
+      const response = await fetch('/api/patient/delete-account', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const message = isObjectRecord(result) && typeof result.error === 'string'
+          ? result.error
+          : 'Unable to schedule account deletion.';
+        throw new Error(message);
+      }
+      if (
+        !isObjectRecord(result)
+        || typeof result.scheduled_purge_at !== 'string'
+        || !Number.isFinite(Date.parse(result.scheduled_purge_at))
+      ) {
+        throw new Error('The account deletion response was invalid.');
+      }
+
+      const purgeDate = formatAccountPurgeDate(result.scheduled_purge_at);
+      const { error: signOutError } = await patientSupabase.auth.signOut({ scope: 'local' });
+      if (signOutError) throw signOutError;
+
+      applyAuthenticatedUser(null);
+      setShowPatientDeleteConfirmation(false);
+      setShowProfileMenu(false);
+      setShowHistory(false);
+      setConfirmedTicket(null);
+      setPatientName('');
+      setPhone('');
+      setActiveTab('DIRECTORY');
+      setPatientAccountToast(`Your account is scheduled for permanent deletion on ${purgeDate}. Sign in before then to restore it.`);
+    } catch (error: unknown) {
+      console.error('Patient account deletion request failed:', error);
+      setPatientDeleteError(getErrorMessage(error, 'Unable to schedule account deletion.'));
+    } finally {
+      setPatientDeleteLoading(false);
+    }
   };
 
   const confirmPatientLogout = async () => {
@@ -2151,18 +2289,35 @@ function DoctorBookingDirectoryContent() {
         throw new Error(`Bookings are unavailable for this doctor today (${closureReason}).`);
       }
 
-      const { data: existingTicket } = await patientSupabase
+      const { data: existingTicket, error: existingTicketError } = await patientSupabase
         .from('tickets')
-        .select('id, token_code, status')
+        .select('id')
         .eq('doctor_id', selectedDoctor.id)
+        .eq('slot_id', selectedSlot.id)
         .eq('booking_date', bookingDate)
         .or(`patient_user_id.eq.${currentUser.id},phone_number.eq.${cleanPhone}`)
         .in('status', ['waiting', 'in-consultation'])
         .limit(1)
         .maybeSingle();
 
+      if (existingTicketError) throw existingTicketError;
       if (existingTicket) {
-        throw new Error(`You already have an active token (#${existingTicket.token_code}) for this doctor today.`);
+        throw new Error(DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE);
+      }
+
+      const { count: dailyBookingCount, error: dailyBookingCountError } = await patientSupabase
+        .from('tickets')
+        .select('id', { count: 'exact', head: true })
+        .eq('booking_date', bookingDate)
+        .or(`patient_user_id.eq.${currentUser.id},phone_number.eq.${cleanPhone}`)
+        .in('booking_source', ['patient_online', 'clinic_qr_walkin']);
+
+      if (dailyBookingCountError) throw dailyBookingCountError;
+      if (dailyBookingCount === null) {
+        throw new Error('Unable to verify your daily online booking limit. Please try again.');
+      }
+      if (dailyBookingCount >= MAX_SELF_SERVICE_BOOKINGS_PER_DAY) {
+        throw new Error(SELF_SERVICE_DAILY_LIMIT_MESSAGE);
       }
 
       let ticketData: VerifiedBookingTicket;
@@ -2180,6 +2335,7 @@ function DoctorBookingDirectoryContent() {
           doctor_id: selectedDoctor.id,
           slot_id: selectedSlot.id,
           booking_date: bookingDate,
+          booking_source: bookingSource,
           patient_name: patientName.trim(),
           phone_number: cleanPhone,
           patient_age: age,
@@ -2786,15 +2942,28 @@ function DoctorBookingDirectoryContent() {
     setCancelBookingError('');
 
     try {
-      const { error } = await patientSupabase
-        .from('tickets')
-        .update({ 
-          status: 'cancelled',
-          notes: '[Cancelled by Patient Online]' 
-        })
-        .eq('id', confirmedTicket.id);
+      const { data: { session }, error: sessionError } = await patientSupabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!session) throw new Error('Your sign-in session has expired. Please sign in again.');
 
-      if (error) throw error;
+      const response = await fetch('/api/patient/tickets/cancel', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${session.access_token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ ticket_id: confirmedTicket.id }),
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const message = isObjectRecord(result) && typeof result.error === 'string'
+          ? result.error
+          : 'Unable to cancel token. Please contact the clinic reception.';
+        throw new Error(message);
+      }
+      if (!isObjectRecord(result) || result.result !== 'cancelled') {
+        throw new Error('The cancellation response was invalid. Please refresh and try again.');
+      }
 
       setConfirmedTicket(null);
       setPatientName('');
@@ -2825,6 +2994,15 @@ function DoctorBookingDirectoryContent() {
             ? hasFreeToken ? 'Free token available' : 'Platform fee'
             : 'Fee shown at booking'
       : 'Fee shown at booking';
+  const patientCancellationClosed = Boolean(
+    confirmedTicket
+    && confirmedTicket.status === 'waiting'
+    && isPatientCancellationClosed(
+      { start_time: confirmedTicket.slot_start_time },
+      confirmedTicket.booking_date,
+      currentTime
+    )
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pb-16">
@@ -2840,6 +3018,24 @@ function DoctorBookingDirectoryContent() {
             type="button"
             onClick={() => setScheduleUpdateToast('')}
             aria-label="Dismiss schedule update notification"
+            className="text-emerald-600 hover:text-emerald-800"
+          >
+            <XCircle className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+      {patientAccountToast && (
+        <div
+          className="fixed right-4 top-20 z-50 flex max-w-sm items-center gap-2 rounded-xl border border-emerald-200 bg-white px-4 py-3 text-sm font-semibold text-emerald-800 shadow-lg"
+          role="status"
+          aria-live="polite"
+        >
+          <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+          <span className="flex-1">{patientAccountToast}</span>
+          <button
+            type="button"
+            onClick={() => setPatientAccountToast('')}
+            aria-label="Dismiss account notification"
             className="text-emerald-600 hover:text-emerald-800"
           >
             <XCircle className="h-4 w-4" />
@@ -3048,6 +3244,17 @@ function DoctorBookingDirectoryContent() {
                         </p>
                       )}
                       <div className="my-1 border-t border-slate-100" />
+                      <button
+                        type="button"
+                        onClick={handlePatientAccountDeletionRequest}
+                        disabled={patientDeleteLoading}
+                        className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-rose-600 transition-colors hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                      >
+                        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
+                          <Trash2 className="h-4 w-4" />
+                        </span>
+                        <span>Delete account</span>
+                      </button>
                       <button
                         type="button"
                         onClick={handlePatientLogout}
@@ -3387,16 +3594,22 @@ function DoctorBookingDirectoryContent() {
                   && !isSharedTicketViewer
                   && currentUser?.id === confirmedTicket.patient_user_id
                   && (
-                  <button
-                    type="button"
-                    disabled={cancelLoading}
-                    onClick={handleCancelBooking}
-                    className="w-full px-2 py-3 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-[10px] font-bold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
-                  >
-                    <XCircle className="w-4 h-4" />
-                    <span>{cancelLoading ? 'Cancelling Token...' : 'Cancel My Booking'}</span>
-                  </button>
-                )}
+                    patientCancellationClosed ? (
+                      <p className="col-span-2 rounded-xl bg-amber-50 px-3 py-2 text-center text-[11px] font-semibold text-amber-800">
+                        Need to cancel? Please call clinic reception.
+                      </p>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={cancelLoading}
+                        onClick={handleCancelBooking}
+                        className="w-full px-2 py-3 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-[10px] font-bold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      >
+                        <XCircle className="w-4 h-4" />
+                        <span>{cancelLoading ? 'Cancelling Token...' : 'Cancel My Booking'}</span>
+                      </button>
+                    )
+                  )}
 
                 {confirmedTicket.status === 'completed'
                   && confirmedTicket.rating == null
@@ -4357,6 +4570,9 @@ function DoctorBookingDirectoryContent() {
                   </span>
                 </button>
               </div>
+              <p className="mt-2 text-center text-[11px] text-slate-500">
+                Max 2 online bookings per day per mobile number.
+              </p>
             </form>
 
             <div className="mt-4 pt-3 border-t border-slate-100 text-center">
@@ -4410,6 +4626,7 @@ function DoctorBookingDirectoryContent() {
                   setAuthIdentifier('');
                   setPatientOtp('');
                   setPatientOtpSent(false);
+                  setPatientOtpScheduledDeletionAt(null);
                 }}
                 className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
               >
@@ -4426,6 +4643,7 @@ function DoctorBookingDirectoryContent() {
                   setPatientOtp('');
                   setPatientOtpSent(false);
                   setPatientOtpPurpose(null);
+                  setPatientOtpScheduledDeletionAt(null);
                   setAuthError('');
                   setAuthNotice('');
                 }}
@@ -4443,6 +4661,7 @@ function DoctorBookingDirectoryContent() {
                   setPatientOtp('');
                   setPatientOtpSent(false);
                   setPatientOtpPurpose(null);
+                  setPatientOtpScheduledDeletionAt(null);
                   setAuthError('');
                   setAuthNotice('');
                 }}
@@ -4494,12 +4713,26 @@ function DoctorBookingDirectoryContent() {
                       maxLength={10}
                       autoComplete="tel"
                       value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
+                      onChange={(e) => {
+                        const nextPhone = e.target.value;
+                        setPhone(nextPhone);
+                        setPatientOtpScheduledDeletionAt(null);
+                        if (nextPhone !== phone) {
+                          setPatientOtp('');
+                          setPatientOtpSent(false);
+                          setPatientOtpPurpose(null);
+                        }
+                      }}
                       placeholder="e.g. 9876543210"
                       className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                     />
+                    {patientOtpScheduledDeletionAt && (
+                      <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900" role="status">
+                        An account with this number is scheduled for deletion on {formatAccountPurgeDate(patientOtpScheduledDeletionAt)}. Verify via WhatsApp OTP to restore your account now. After verification, set a new password; your existing email remains linked.
+                      </p>
+                    )}
                   </div>
-                  {referralSystemEnabled && (
+                  {referralSystemEnabled && !patientOtpScheduledDeletionAt && (
                     <div>
                       <label htmlFor="patient-referral-code" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                         Referral Code (Optional)
@@ -4520,7 +4753,7 @@ function DoctorBookingDirectoryContent() {
                 </>
               )}
 
-              {!showPatientResetForm && authTab === 'register' && (
+              {!showPatientResetForm && authTab === 'register' && !patientOtpScheduledDeletionAt && (
                 <div>
                   <label htmlFor="patient-auth-email" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                     Email Address *
@@ -4647,9 +4880,8 @@ function DoctorBookingDirectoryContent() {
                 <label htmlFor="patient-auth-password" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                   Password *
                 </label>
-                <input
+                <PasswordInput
                   id="patient-auth-password"
-                  type="password"
                   required
                   autoComplete={authTab === 'login' ? 'current-password' : 'new-password'}
                   minLength={authTab === 'register' ? 8 : undefined}
@@ -4670,9 +4902,8 @@ function DoctorBookingDirectoryContent() {
                   <label htmlFor="patient-reset-new-password" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                     New Password *
                   </label>
-                  <input
+                  <PasswordInput
                     id="patient-reset-new-password"
-                    type="password"
                     required
                     autoComplete="new-password"
                     minLength={8}
@@ -4722,8 +4953,12 @@ function DoctorBookingDirectoryContent() {
                   className="w-full mt-2 py-3.5 rounded-xl shadow-md text-xs font-black text-white bg-blue-600 hover:bg-blue-700 active:scale-95 disabled:opacity-50 transition-all cursor-pointer"
                 >
                   {authLoading
-                    ? patientOtpSent ? 'Verifying and registering...' : 'Sending verification code...'
-                    : patientOtpSent ? 'Verify & Register' : 'Send Verification Code'}
+                    ? patientOtpSent
+                      ? patientOtpScheduledDeletionAt ? 'Restoring account...' : 'Verifying and registering...'
+                      : 'Sending verification code...'
+                    : patientOtpSent
+                      ? patientOtpScheduledDeletionAt ? 'Verify & Restore' : 'Verify & Register'
+                      : 'Send Verification Code'}
                 </button>
               ) : (
                 <button
@@ -4813,7 +5048,7 @@ function DoctorBookingDirectoryContent() {
                 <p className="mt-2 text-xs leading-5 text-slate-500">
                   {cancelBookingSucceeded
                     ? 'Your consultation token has been cancelled successfully.'
-                    : 'Are you sure you want to cancel this consultation token?'}
+                    : 'Are you sure? Cancelled bookings still count toward your limit of 2 online bookings per day (and convenience fees are non-refundable).'}
                 </p>
               </div>
             </div>
@@ -4851,6 +5086,57 @@ function DoctorBookingDirectoryContent() {
                   </button>
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showPatientDeleteConfirmation && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="patient-delete-confirmation-title"
+            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+          >
+            <div className="flex flex-col items-center text-center">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div className="mt-4">
+                <h3 id="patient-delete-confirmation-title" className="text-base font-bold text-slate-900">
+                  Schedule account deletion?
+                </h3>
+                <p className="mt-2 text-xs leading-5 text-slate-500">
+                  Your account will be scheduled for permanent deletion in 30 days. Sign in or verify your mobile by WhatsApp before then to restore it. You cannot request deletion while you have a waiting or in-consultation token.
+                </p>
+              </div>
+            </div>
+            {patientDeleteError && (
+              <p role="alert" className="mt-4 rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                {patientDeleteError}
+              </p>
+            )}
+            <div className="mt-6 flex justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPatientDeleteConfirmation(false);
+                  setPatientDeleteError('');
+                }}
+                disabled={patientDeleteLoading}
+                className="cursor-pointer rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Keep account
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmPatientAccountDeletion()}
+                disabled={patientDeleteLoading}
+                className="cursor-pointer rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {patientDeleteLoading ? 'Scheduling...' : 'Schedule deletion'}
+              </button>
             </div>
           </div>
         </div>

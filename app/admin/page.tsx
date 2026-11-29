@@ -24,6 +24,7 @@ import {
   Users,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
+import PasswordInput from '@/app/components/PasswordInput';
 
 type AdminView = 'overview' | 'clinics' | 'tickets' | 'audit';
 type DirectoryEntity = 'clinic' | 'doctor';
@@ -324,14 +325,14 @@ export default function AdminPage() {
             </div>
             <div>
               <label htmlFor="admin-password" className="mb-1.5 block text-sm font-medium text-slate-300">Password</label>
-              <input
+              <PasswordInput
                 id="admin-password"
-                type="password"
                 autoComplete="current-password"
                 required
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-white outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-400/20"
+                toggleClassName="absolute inset-y-0 right-0 inline-flex items-center px-3 text-slate-400 transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
               />
             </div>
             <button

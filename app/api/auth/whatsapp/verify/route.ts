@@ -96,39 +96,11 @@ export async function POST(request: Request) {
     if (!result.user) {
       return jsonResponse({ error: 'Sign in to update your account mobile number.' }, 401);
     }
+    if (audience === 'patient' && result.accountStatus !== 'active') {
+      return jsonResponse({ error: 'Restore your account before updating your mobile number.' }, 409);
+    }
     phoneUpdateUser = result.user;
   }
-  if (purpose === 'registration' && audience === 'patient') {
-    const { data: platformSettings, error: settingsError } = await admin
-      .from('platform_settings')
-      .select('enforce_referral_system')
-      .limit(1)
-      .maybeSingle();
-    if (settingsError) {
-      console.error('Registration referral setting lookup failed:', settingsError);
-      return jsonResponse({ error: 'Unable to complete registration.' }, 500);
-    }
-    if (!platformSettings) {
-      return jsonResponse({ error: 'Registration settings are unavailable.' }, 503);
-    }
-
-    const referralCode = typeof body.referred_by === 'string'
-      ? body.referred_by.trim().toUpperCase()
-      : '';
-    if (platformSettings.enforce_referral_system && referralCode) {
-      const { data: referrer, error: referrerError } = await admin
-        .from('patients')
-        .select('id')
-        .eq('referral_code', referralCode)
-        .maybeSingle();
-      if (referrerError) {
-        console.error('Registration referral code lookup failed:', referrerError);
-        return jsonResponse({ error: 'Unable to validate the referral code.' }, 500);
-      }
-      if (!referrer) return jsonResponse({ error: 'The referral code is invalid.' }, 400);
-    }
-  }
-
   const phoneHash = hashWhatsappPhone(phone.mobile, serviceRoleKey);
   const useMockOtp = process.env.NODE_ENV !== 'production'
     && process.env.WHATSAPP_USE_MOCK_OTP === 'true'
@@ -191,14 +163,142 @@ export async function POST(request: Request) {
     return jsonResponse({ error: 'Unable to verify this account.' }, 500);
   }
 
-  if (purpose === 'registration' && (account || ambiguous)) {
+  if (purpose === 'registration' && ambiguous) {
     return jsonResponse({
       error: audience === 'patient'
         ? 'An account is already registered with this mobile number.'
         : 'A clinic account is already registered with this mobile number.',
     }, 409);
   }
-  if (purpose === 'registration') return jsonResponse({ success: true });
+
+  if (purpose === 'registration' && account) {
+    if (audience !== 'patient') {
+      return jsonResponse({ error: 'A clinic account is already registered with this mobile number.' }, 409);
+    }
+
+    try {
+      if (!(await isPatientPhoneAccount(admin, account))) {
+        return jsonResponse({ error: 'An account is already registered with this mobile number.' }, 409);
+      }
+    } catch (error) {
+      console.error('Patient registration account status lookup failed:', error);
+      return jsonResponse({ error: 'Unable to verify this account.' }, 500);
+    }
+
+    if (
+      !('accountStatus' in account)
+      || !('scheduledPurgeAt' in account)
+      || typeof account.scheduledPurgeAt !== 'string'
+    ) {
+      return jsonResponse({ error: 'An account is already registered with this mobile number.' }, 409);
+    }
+
+    if (
+      account.accountStatus !== 'pending_deletion'
+      || !account.scheduledPurgeAt
+      || Date.parse(account.scheduledPurgeAt) <= Date.now()
+    ) {
+      if (
+        account.accountStatus === 'pending_deletion'
+        && account.scheduledPurgeAt
+        && Date.parse(account.scheduledPurgeAt) <= Date.now()
+      ) {
+        const { error: purgeError } = await admin.rpc('purge_expired_deleted_patient', {
+          p_patient_user_id: account.userId,
+        });
+        if (purgeError) {
+          console.error('Expired patient account anonymization failed during registration:', purgeError);
+          return jsonResponse({ error: 'Unable to prepare this number for registration. Please try again later.' }, 503);
+        }
+        return jsonResponse({
+          error: 'The 30-day recovery period has ended. Request a new verification code to register this number.',
+        }, 410);
+      }
+      return jsonResponse({ error: 'An account is already registered with this mobile number.' }, 409);
+    }
+
+    const fullName = typeof body.fullName === 'string' ? body.fullName.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    const { data: updatedUser, error: updateError } = await admin.auth.admin.updateUserById(
+      account.userId,
+      {
+        password,
+        user_metadata: {
+          ...account.userMetadata,
+          account_type: 'patient',
+          full_name: fullName,
+          phone: phone.mobile,
+        },
+      }
+    );
+    if (updateError || !updatedUser.user) {
+      console.error('Patient account password update during recovery failed:', updateError);
+      return jsonResponse({ error: 'Unable to restore your account. Please try again.' }, 500);
+    }
+
+    const { data: restored, error: restoreError } = await admin.rpc('restore_patient_account', {
+      p_patient_user_id: account.userId,
+    });
+    if (restoreError) {
+      console.error('Patient account recovery failed after password update:', restoreError);
+      return jsonResponse({ error: 'Unable to restore your account. Please try again.' }, 500);
+    }
+    if (!isRecord(restored) || typeof restored.result !== 'string') {
+      console.error('Patient account recovery returned an invalid response:', restored);
+      return jsonResponse({ error: 'The account recovery response was invalid.' }, 500);
+    }
+    if (restored.result === 'expired' || restored.result === 'anonymized') {
+      const { error: purgeError } = await admin.rpc('purge_expired_deleted_patient', {
+        p_patient_user_id: account.userId,
+      });
+      if (purgeError) {
+        console.error('Expired patient account anonymization failed after recovery attempt:', purgeError);
+        return jsonResponse({ error: 'The account recovery period has ended. Please try again.' }, 503);
+      }
+      return jsonResponse({
+        error: 'The 30-day account recovery period has ended. Please register again.',
+      }, 410);
+    }
+    if (restored.result !== 'restored' && restored.result !== 'active') {
+      console.error('Patient account recovery returned an unexpected result:', restored.result);
+      return jsonResponse({ error: 'Unable to restore your account.' }, 500);
+    }
+    return jsonResponse({ success: true, restored: true });
+  }
+
+  if (purpose === 'registration') {
+    if (audience === 'patient') {
+      const { data: platformSettings, error: settingsError } = await admin
+        .from('platform_settings')
+        .select('enforce_referral_system')
+        .limit(1)
+        .maybeSingle();
+      if (settingsError) {
+        console.error('Registration referral setting lookup failed:', settingsError);
+        return jsonResponse({ error: 'Unable to complete registration.' }, 500);
+      }
+      if (!platformSettings) {
+        return jsonResponse({ error: 'Registration settings are unavailable.' }, 503);
+      }
+
+      const referralCode = typeof body.referred_by === 'string'
+        ? body.referred_by.trim().toUpperCase()
+        : '';
+      if (platformSettings.enforce_referral_system && referralCode) {
+        const { data: referrer, error: referrerError } = await admin
+          .from('patients')
+          .select('id')
+          .eq('referral_code', referralCode)
+          .maybeSingle();
+        if (referrerError) {
+          console.error('Registration referral code lookup failed:', referrerError);
+          return jsonResponse({ error: 'Unable to validate the referral code.' }, 500);
+        }
+        if (!referrer) return jsonResponse({ error: 'The referral code is invalid.' }, 400);
+      }
+    }
+    return jsonResponse({ success: true, restored: false });
+  }
 
   if (!account || ambiguous) return jsonResponse({ error: 'The OTP is invalid or has expired.' }, 401);
   if (audience === 'patient') {

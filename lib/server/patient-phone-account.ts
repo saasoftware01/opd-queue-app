@@ -2,11 +2,16 @@ import 'server-only';
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-export interface PatientPhoneAccount {
+export interface PatientPhoneAccountIdentity {
   userId: string;
   email: string | null;
   userMetadata: Record<string, unknown>;
   appMetadata: Record<string, unknown>;
+}
+
+export interface PatientPhoneAccount extends PatientPhoneAccountIdentity {
+  accountStatus: 'active' | 'pending_deletion' | 'anonymized' | null;
+  scheduledPurgeAt: string | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -30,12 +35,28 @@ export async function findPatientPhoneAccount(
 
   const row = data[0];
   if (typeof row.user_id !== 'string') return { account: null, ambiguous: false, error: null };
+  const { data: patient, error: patientError } = await admin
+    .from('patients')
+    .select('id, account_status, scheduled_purge_at')
+    .eq('id', row.user_id)
+    .maybeSingle();
+  if (patientError) return { account: null, ambiguous: false, error: patientError };
+
+  const accountStatus = patient?.account_status;
   return {
     account: {
       userId: row.user_id,
       email: typeof row.user_email === 'string' ? row.user_email : null,
       userMetadata: isRecord(row.user_metadata) ? row.user_metadata : {},
       appMetadata: isRecord(row.app_metadata) ? row.app_metadata : {},
+      accountStatus: accountStatus === 'active'
+        || accountStatus === 'pending_deletion'
+        || accountStatus === 'anonymized'
+        ? accountStatus
+        : null,
+      scheduledPurgeAt: typeof patient?.scheduled_purge_at === 'string'
+        ? patient.scheduled_purge_at
+        : null,
     },
     ambiguous: false,
     error: null,
@@ -44,7 +65,7 @@ export async function findPatientPhoneAccount(
 
 export async function isPatientPhoneAccount(
   admin: SupabaseClient,
-  account: PatientPhoneAccount
+  account: PatientPhoneAccountIdentity
 ): Promise<boolean> {
   const role = account.appMetadata.role;
   if (typeof role === 'string' && role !== 'patient') return false;

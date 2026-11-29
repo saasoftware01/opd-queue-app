@@ -390,24 +390,6 @@ export default function DoctorDashboardPage() {
                 </option>
               ))}
             </select>
-            <label htmlFor="doctor-shift-select" className="text-xs font-bold text-slate-600 uppercase tracking-wider hidden sm:block">
-              Shift:
-            </label>
-            <select
-              id="doctor-shift-select"
-              value={selectedSlotId}
-              onChange={(event) => setSelectedSlotId(event.target.value)}
-              disabled={!currentDoctor || currentDoctor.slots.length === 0}
-              className="bg-slate-50 border border-slate-300 text-slate-900 text-sm font-semibold rounded-xl px-4 py-2.5 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 outline-hidden shadow-2xs disabled:opacity-50"
-            >
-              {currentDoctor?.slots.length
-                ? currentDoctor.slots.map((slot) => (
-                  <option key={slot.id} value={slot.id}>
-                    {slot.slot_name} ({formatDoctorSlotTiming(slot)})
-                  </option>
-                ))
-                : <option value="">No shifts configured</option>}
-            </select>
           </div>
         </div>
       </header>
@@ -431,6 +413,33 @@ export default function DoctorDashboardPage() {
               <span>{successMsg}</span>
             </div>
             <button onClick={() => setSuccessMsg('')} className="text-emerald-500 hover:text-emerald-700 font-bold">&times;</button>
+          </div>
+        )}
+
+        {currentDoctor && currentDoctor.slots.length > 0 && (
+          <div
+            role="group"
+            aria-label={`${currentDoctor.name} OPD shifts`}
+            className="mb-6 flex max-w-full min-w-0 gap-2 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1 shadow-sm"
+          >
+            {currentDoctor.slots.map((slot) => (
+              <button
+                key={slot.id}
+                type="button"
+                aria-pressed={selectedSlotId === slot.id}
+                onClick={() => setSelectedSlotId(slot.id)}
+                className={`flex shrink-0 items-center gap-2 rounded-lg px-4 py-2.5 text-left text-sm transition-colors ${
+                  selectedSlotId === slot.id
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span className="font-bold">{slot.slot_name}</span>
+                <span className={selectedSlotId === slot.id ? 'text-emerald-100' : 'text-slate-500'}>
+                  {formatDoctorSlotTiming(slot)}
+                </span>
+              </button>
+            ))}
           </div>
         )}
 
