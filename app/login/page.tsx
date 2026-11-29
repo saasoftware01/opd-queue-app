@@ -9,8 +9,8 @@ import {
   Stethoscope, 
   AlertCircle, 
   ArrowRight, 
-  Eye, 
-  EyeOff, 
+  Eye,
+  EyeOff,
   Tv, 
   Smartphone, 
   Clock, 
@@ -361,7 +361,9 @@ export default function LoginPage() {
                   />
                   <button
                     type="button"
-                    onClick={() => setShowPassword(!showPassword)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showPassword}
+                    onClick={() => setShowPassword((current) => !current)}
                     className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer transition-colors"
                     title={showPassword ? 'Hide password' : 'Show password'}
                   >

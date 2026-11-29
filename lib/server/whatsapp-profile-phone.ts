@@ -29,14 +29,14 @@ export async function getPhoneUpdateUser(
 ) {
   const authorization = request.headers.get('authorization') || '';
   const tokenMatch = authorization.match(/^Bearer\s+(.+)$/i);
-  if (!tokenMatch) return { user: null, error: null };
+  if (!tokenMatch) return { user: null, error: null, accountStatus: null };
 
   const { data, error: authError } = await admin.auth.getUser(tokenMatch[1]);
   if (authError) {
-    if (authError.status === 401) return { user: null, error: null };
-    return { user: null, error: authError };
+    if (authError.status === 401) return { user: null, error: null, accountStatus: null };
+    return { user: null, error: authError, accountStatus: null };
   }
-  if (!data.user) return { user: null, error: null };
+  if (!data.user) return { user: null, error: null, accountStatus: null };
 
   const { data: account, error } = audience === 'clinic'
     ? await admin
@@ -47,11 +47,19 @@ export async function getPhoneUpdateUser(
       .maybeSingle()
     : await admin
       .from('patients')
-      .select('id')
+      .select('id, account_status')
       .eq('id', data.user.id)
       .maybeSingle();
 
-  if (error) return { user: null, error };
-  if (!account) return { user: null, error: null };
-  return { user: data.user, error: null };
+  if (error) return { user: null, error, accountStatus: null };
+  if (!account) return { user: null, error: null, accountStatus: null };
+  return {
+    user: data.user,
+    error: null,
+    accountStatus: audience === 'patient'
+      && 'account_status' in account
+      && typeof account.account_status === 'string'
+      ? account.account_status
+      : null,
+  };
 }

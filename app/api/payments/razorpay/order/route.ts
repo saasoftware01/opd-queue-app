@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { getClinicDateString, getClinicDateTimeParts } from '@/lib/clinic-day';
+import {
+  DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE,
+  MAX_SELF_SERVICE_BOOKINGS_PER_DAY,
+  SELF_SERVICE_DAILY_LIMIT_MESSAGE,
+} from '@/lib/opd-booking-limits';
 import { authenticatePatientRequest, isPatientAuthFailure } from '@/lib/server/patient-auth';
 import { getRazorpayConfiguration, razorpayRequest } from '@/lib/server/razorpay';
 import {
@@ -11,6 +16,7 @@ interface BookingOrderPayload {
   doctor_id?: unknown;
   slot_id?: unknown;
   booking_date?: unknown;
+  booking_source?: unknown;
   patient_name?: unknown;
   phone_number?: unknown;
   patient_age?: unknown;
@@ -41,6 +47,25 @@ function getWeekdayForDate(dateValue: string): string | null {
 export async function POST(request: Request) {
   const auth = await authenticatePatientRequest(request);
   if (isPatientAuthFailure(auth)) return auth.response;
+
+  const { data: patientProfile, error: patientProfileError } = await auth.admin
+    .from('patients')
+    .select('account_status')
+    .eq('id', auth.user.id)
+    .maybeSingle();
+  if (patientProfileError) {
+    console.error('Patient booking account status lookup failed:', patientProfileError);
+    return Response.json({ error: 'Unable to verify your account status.' }, { status: 500 });
+  }
+  if (!patientProfile) {
+    return Response.json({ error: 'Patient account not found.' }, { status: 403 });
+  }
+  if (patientProfile.account_status !== 'active') {
+    return Response.json({
+      error: 'Your account is scheduled for deletion. Sign in again or verify your mobile by WhatsApp to restore it before booking.',
+    }, { status: 409 });
+  }
+
   const notificationPhone = getPatientWhatsAppPhone(auth.user);
   if (!notificationPhone) {
     return Response.json({
@@ -62,6 +87,7 @@ export async function POST(request: Request) {
     doctor_id,
     slot_id,
     booking_date,
+    booking_source,
     patient_name,
     phone_number,
     patient_age,
@@ -70,6 +96,7 @@ export async function POST(request: Request) {
   const patientName = typeof patient_name === 'string' ? patient_name.trim() : '';
   const phoneNumber = typeof phone_number === 'string' ? phone_number.replace(/\D/g, '') : '';
   const bookingDate = typeof booking_date === 'string' ? booking_date : '';
+  const bookingSource = booking_source === 'clinic_qr_walkin' ? 'clinic_qr_walkin' : 'patient_online';
   const bookingWeekday = /^\d{4}-\d{2}-\d{2}$/.test(bookingDate)
     ? getWeekdayForDate(bookingDate)
     : null;
@@ -165,8 +192,9 @@ export async function POST(request: Request) {
 
     const { data: existingTicket, error: activeTicketError } = await auth.admin
       .from('tickets')
-      .select('id, token_code')
+      .select('id')
       .eq('doctor_id', doctor.id)
+      .eq('slot_id', slot.id)
       .eq('booking_date', bookingDate)
       .or(`patient_user_id.eq.${auth.user.id},phone_number.eq.${phoneNumber}`)
       .in('status', ['waiting', 'in-consultation'])
@@ -179,8 +207,36 @@ export async function POST(request: Request) {
     }
     if (existingTicket) {
       return Response.json({
-        error: `You already have an active token (#${existingTicket.token_code}) for this doctor today.`,
+        error: DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE,
       }, { status: 409 });
+    }
+
+    const { data: dailyBookingCount, error: dailyBookingCountError } = await auth.admin.rpc(
+      'count_patient_daily_self_service_bookings',
+      {
+        p_patient_user_id: auth.user.id,
+        p_phone_number: phoneNumber,
+        p_booking_date: bookingDate,
+        p_booking_payment_id: null,
+      }
+    );
+
+    if (dailyBookingCountError) {
+      console.error('Online booking daily token limit check failed:', dailyBookingCountError);
+      if (dailyBookingCountError.code === 'PGRST202' || dailyBookingCountError.code === '42883') {
+        return Response.json({
+          error: 'The self-service booking limit is not installed in Supabase. Apply migration 20261129000100_limit_patient_daily_tokens.sql.',
+        }, { status: 503 });
+      }
+      return Response.json({ error: 'Unable to verify today’s token limit.' }, { status: 500 });
+    }
+
+    if (typeof dailyBookingCount !== 'number' || !Number.isInteger(dailyBookingCount)) {
+      console.error('Online booking daily token limit check returned an invalid count:', dailyBookingCount);
+      return Response.json({ error: 'Unable to verify today’s token limit.' }, { status: 500 });
+    }
+    if (dailyBookingCount >= MAX_SELF_SERVICE_BOOKINGS_PER_DAY) {
+      return Response.json({ error: SELF_SERVICE_DAILY_LIMIT_MESSAGE }, { status: 409 });
     }
 
     const { data: bookingDecision, error: bookingDecisionError } = await auth.admin.rpc(
@@ -196,6 +252,7 @@ export async function POST(request: Request) {
         p_phone_number: phoneNumber,
         p_patient_age: patient_age,
         p_patient_gender: patient_gender,
+        p_booking_source: bookingSource,
       }
     );
 
@@ -203,11 +260,17 @@ export async function POST(request: Request) {
       console.error('Patient booking fee decision failed:', bookingDecisionError);
       if (
         bookingDecisionError.code === '23505'
-        && bookingDecisionError.message.includes('active token already exists')
+        && bookingDecisionError.message.includes('active token for this doctor')
       ) {
         return Response.json({
-          error: 'You already have an active token for this doctor today.',
+          error: DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE,
         }, { status: 409 });
+      }
+      if (
+        bookingDecisionError.code === '23514'
+        && bookingDecisionError.message.toLowerCase().includes('daily online booking limit')
+      ) {
+        return Response.json({ error: SELF_SERVICE_DAILY_LIMIT_MESSAGE }, { status: 409 });
       }
       if (bookingDecisionError.code === 'PGRST202' || bookingDecisionError.code === '42883') {
         return Response.json({
@@ -231,12 +294,12 @@ export async function POST(request: Request) {
       return Response.json({ error: 'The booking fee policy returned an invalid response.' }, { status: 500 });
     }
     if (bookingDecision.mode === 'duplicate') {
-      const tokenCode = typeof bookingDecision.token_code === 'string'
-        ? bookingDecision.token_code
-        : 'unknown';
       return Response.json({
-        error: `You already have an active token (#${tokenCode}) for this doctor today.`,
+        error: DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE,
       }, { status: 409 });
+    }
+    if (bookingDecision.mode === 'daily_limit') {
+      return Response.json({ error: SELF_SERVICE_DAILY_LIMIT_MESSAGE }, { status: 409 });
     }
     if (bookingDecision.mode === 'free') {
       if (!isRecord(bookingDecision.ticket)) {
@@ -291,6 +354,7 @@ export async function POST(request: Request) {
       department_id: doctor.department_id,
       slot_id: slot.id,
       booking_date: bookingDate,
+      booking_source: bookingSource,
       patient_name: patientName,
       phone_number: phoneNumber,
       patient_age,

@@ -100,15 +100,19 @@ export async function POST(request: Request) {
   });
 
   const findPhoneAccount = audience === 'patient' ? findPatientPhoneAccount : findClinicPhoneAccount;
+  let scheduledDeletionAt: string | null = null;
 
   if (purpose === 'phone_update') {
-    const { user, error } = await getPhoneUpdateUser(admin, request, audience);
+    const { user, error, accountStatus } = await getPhoneUpdateUser(admin, request, audience);
     if (error) {
       console.error(`${audience} phone-update account check failed:`, error);
       return jsonResponse({ error: 'Unable to verify your account. Please try again.' }, 500);
     }
     if (!user) {
       return jsonResponse({ error: 'Sign in to update your account mobile number.' }, 401);
+    }
+    if (audience === 'patient' && accountStatus !== 'active') {
+      return jsonResponse({ error: 'Restore your account before updating your mobile number.' }, 409);
     }
 
     const { alreadyLinked, conflict, error: accountLookupError } = await findPhoneUpdateConflict(
@@ -135,7 +139,44 @@ export async function POST(request: Request) {
       console.error(`${audience} registration account lookup failed:`, error);
       return jsonResponse({ error: 'Unable to verify this mobile number.' }, 500);
     }
-    if (account || ambiguous) {
+    if (ambiguous) {
+      return jsonResponse(
+        { error: 'An account is already registered with this mobile number.' },
+        409
+      );
+    }
+
+    if (account && audience === 'patient') {
+      try {
+        if (
+          await isPatientPhoneAccount(admin, account)
+          && 'accountStatus' in account
+          && account.accountStatus === 'pending_deletion'
+          && 'scheduledPurgeAt' in account
+          && typeof account.scheduledPurgeAt === 'string'
+        ) {
+          if (Date.parse(account.scheduledPurgeAt) <= Date.now()) {
+            const { error: purgeError } = await admin.rpc('purge_expired_deleted_patient', {
+              p_patient_user_id: account.userId,
+            });
+            if (purgeError) {
+              console.error('Expired patient account anonymization failed before registration:', purgeError);
+              return jsonResponse({ error: 'Unable to prepare this number for registration. Please try again later.' }, 503);
+            }
+          } else {
+            scheduledDeletionAt = account.scheduledPurgeAt;
+          }
+        } else {
+          return jsonResponse(
+            { error: 'An account is already registered with this mobile number.' },
+            409
+          );
+        }
+      } catch (accountError) {
+        console.error('Patient registration account status lookup failed:', accountError);
+        return jsonResponse({ error: 'Unable to verify this mobile number.' }, 500);
+      }
+    } else if (account) {
       return jsonResponse(
         { error: 'An account is already registered with this mobile number.' },
         409
@@ -201,6 +242,7 @@ export async function POST(request: Request) {
       success: true,
       expiresInSeconds: 180,
       resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+      scheduledDeletionAt,
     });
   }
 
@@ -285,5 +327,6 @@ export async function POST(request: Request) {
     success: true,
     expiresInSeconds: 180,
     resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+    scheduledDeletionAt,
   });
 }

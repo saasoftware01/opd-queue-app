@@ -7,6 +7,7 @@ import { supabase } from '@/lib/supabase/client';
 import { getErrorMessage } from '@/lib/error-message';
 import { isValidPassword, PASSWORD_PATTERN, PASSWORD_REQUIREMENT } from '@/lib/password-policy';
 import IndianCityField from '@/app/components/IndianCityField';
+import PasswordInput from '@/app/components/PasswordInput';
 import { getCanonicalIndianCity } from '@/lib/indian-cities';
 import { Building2, Stethoscope, ArrowLeft, CheckCircle2, AlertCircle, ArrowRight } from 'lucide-react';
 
@@ -529,8 +530,7 @@ export default function RegisterClinicPage() {
                   <label className="block text-xs font-bold text-slate-700 uppercase">
                     Password *
                   </label>
-                  <input
-                    type="password"
+                  <PasswordInput
                     required
                     minLength={8}
                     pattern={PASSWORD_PATTERN}

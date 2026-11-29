@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { AlertCircle, ArrowLeft, KeyRound, ShieldCheck, Smartphone } from 'lucide-react';
 import { getErrorMessage } from '@/lib/error-message';
 import { isValidPassword, PASSWORD_PATTERN, PASSWORD_REQUIREMENT } from '@/lib/password-policy';
+import PasswordInput from '@/app/components/PasswordInput';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -215,9 +216,8 @@ export default function ClinicForgotPasswordPage() {
                 <label htmlFor="clinic-reset-password" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-300">
                   New Password
                 </label>
-                <input
+                <PasswordInput
                   id="clinic-reset-password"
-                  type="password"
                   required
                   minLength={8}
                   pattern={PASSWORD_PATTERN}
@@ -227,6 +227,7 @@ export default function ClinicForgotPasswordPage() {
                   onChange={(event) => setPassword(event.target.value)}
                   placeholder="Create a strong password"
                   className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-3 text-sm text-white outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                  toggleClassName="absolute inset-y-0 right-0 inline-flex items-center px-3 text-slate-400 transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
                 />
                 <p className="mt-1 text-[11px] leading-4 text-slate-400">{PASSWORD_REQUIREMENT}</p>
               </div>
@@ -234,15 +235,15 @@ export default function ClinicForgotPasswordPage() {
                 <label htmlFor="clinic-reset-confirm-password" className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-300">
                   Confirm New Password
                 </label>
-                <input
+                <PasswordInput
                   id="clinic-reset-confirm-password"
-                  type="password"
                   required
                   autoComplete="new-password"
                   value={confirmPassword}
                   onChange={(event) => setConfirmPassword(event.target.value)}
                   placeholder="Enter the new password again"
                   className="w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-3 text-sm text-white outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
+                  toggleClassName="absolute inset-y-0 right-0 inline-flex items-center px-3 text-slate-400 transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
                 />
               </div>
               <button

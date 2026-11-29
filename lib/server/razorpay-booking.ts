@@ -2,6 +2,11 @@ import 'server-only';
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE,
+  MAX_SELF_SERVICE_BOOKINGS_PER_DAY,
+  SELF_SERVICE_DAILY_LIMIT_MESSAGE,
+} from '@/lib/opd-booking-limits';
+import {
   getRazorpayConfiguration,
   razorpayRequest,
   verifyRazorpayPaymentSignature,
@@ -66,6 +71,27 @@ export async function completeRazorpayBookingPayment(
     throw new BookingPaymentError('A different payment is already linked to this booking.', 409);
   }
 
+  const { data: dailyBookingCount, error: dailyBookingCountError } = await admin.rpc(
+    'count_patient_daily_self_service_bookings',
+    {
+      p_patient_user_id: bookingPayment.patient_user_id,
+      p_phone_number: bookingPayment.phone_number,
+      p_booking_date: bookingPayment.booking_date,
+      p_booking_payment_id: bookingPayment.id,
+    }
+  );
+  if (dailyBookingCountError) {
+    console.error('Daily token limit check failed before payment capture:', dailyBookingCountError);
+    throw new BookingPaymentError('Unable to verify today’s token limit. Please retry later.', 503);
+  }
+  if (typeof dailyBookingCount !== 'number' || !Number.isInteger(dailyBookingCount)) {
+    console.error('Daily token limit check returned an invalid count:', dailyBookingCount);
+    throw new BookingPaymentError('Unable to verify today’s token limit. Please retry later.', 500);
+  }
+  if (dailyBookingCount >= MAX_SELF_SERVICE_BOOKINGS_PER_DAY) {
+    throw new BookingPaymentError(SELF_SERVICE_DAILY_LIMIT_MESSAGE, 409);
+  }
+
   let razorpayPayment: RazorpayPayment;
   try {
     razorpayPayment = await razorpayRequest<RazorpayPayment>(
@@ -124,6 +150,7 @@ export async function completeRazorpayBookingPayment(
     department_id: bookingPayment.department_id,
     slot_id: bookingPayment.slot_id,
     booking_date: bookingPayment.booking_date,
+    booking_source: bookingPayment.booking_source,
     patient_user_id: bookingPayment.patient_user_id,
     token_number: 0,
     token_code: '',
@@ -143,6 +170,24 @@ export async function completeRazorpayBookingPayment(
 
   if (ticketError) {
     console.error('Paid booking ticket creation failed:', ticketError);
+    if (
+      ticketError.code === '23514'
+      && ticketError.message.toLowerCase().includes('daily online booking limit')
+    ) {
+      throw new BookingPaymentError(
+        `Payment was confirmed, but the self-service booking limit prevented token creation. ${SELF_SERVICE_DAILY_LIMIT_MESSAGE} Contact the clinic for payment assistance.`,
+        409
+      );
+    }
+    if (
+      ticketError.code === '23505'
+      && ticketError.message.includes('active token for this doctor')
+    ) {
+      throw new BookingPaymentError(
+        `Payment was confirmed, but ${DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE} Contact the clinic for payment assistance.`,
+        409
+      );
+    }
     throw new BookingPaymentError('Payment was confirmed, but the token could not be created.', 500);
   }
 

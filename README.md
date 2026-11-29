@@ -124,12 +124,29 @@ Apply `supabase/migrations/20261128000100_add_doctor_slot_queues.sql` after the 
 doctor OPD-session and online-booking migrations. It creates `doctor_slots` from each
 doctor's configured OPD sessions, backfills existing tickets, and adds atomic,
 date-and-shift-scoped numbering to `tickets`. New patient bookings and reception
-walk-ins require a selected shift. Patient bookings are currently limited to today, and
-one patient may have only one active token per doctor per day across all shifts. Display
-codes use the shift initial (for example, `M-001` or `E-001`). Doctor and reception
+walk-ins require a selected shift. Patient bookings are currently limited to today.
+Self-service bookings (online and clinic QR) are limited to two per mobile number per
+day across all doctors; cancelled and expired bookings still count. A patient may not
+hold duplicate active tokens for the same doctor and shift. Receptionist walk-in
+bookings are exempt from the daily limit. Patient cancellation closes 30 minutes
+before the shift starts, and cancelling a paid token does not refund its convenience fee.
+Apply
+`supabase/migrations/20261129000100_limit_patient_daily_tokens.sql` after the shift queue
+migration. Display codes use the shift initial (for example, `M-001` or `E-001`). Doctor and reception
 dashboards can switch between that doctor's shifts, and **Call Next** prioritizes
 emergency tickets before token number within the selected shift. Queue booking and
 calling remain on the existing Supabase/Next.js path; no FastAPI token service is needed.
+
+## Patient account deletion and recovery
+
+Apply `supabase/migrations/20261129000200_patient_account_deletion_grace_period.sql`
+after the daily booking-limit migration. It adds a 30-day account recovery period,
+blocks deletion while a patient has a waiting or in-consultation token, and anonymizes
+expired patient profiles and historical ticket contact details with an hourly `pg_cron`
+job. Patients can restore pending accounts by signing in or by verifying their mobile
+number with WhatsApp OTP from **New Register**. Historical payment and ticket records
+remain; the ticket phone hash is retained so old bookings continue to count toward the
+daily self-service limit after contact details are anonymized.
 
 Patient **Forgot password?** sends a WhatsApp code to the registered mobile number;
 the user verifies it and chooses a new password. Staff and admin password recovery
