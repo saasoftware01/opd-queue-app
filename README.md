@@ -128,11 +128,13 @@ walk-ins require a selected shift. Patient bookings are currently limited to tod
 Self-service bookings (online and clinic QR) are limited to two per mobile number per
 day across all doctors; cancelled and expired bookings still count. A patient may not
 hold duplicate active tokens for the same doctor and shift. Receptionist walk-in
-bookings are exempt from the daily limit. Patient cancellation closes 30 minutes
+bookings are exempt from the daily limit. Patient cancellation closes 60 minutes
 before the shift starts, and cancelling a paid token does not refund its convenience fee.
-Apply
-`supabase/migrations/20261129000100_limit_patient_daily_tokens.sql` after the shift queue
-migration. Display codes use the shift initial (for example, `M-001` or `E-001`). Doctor and reception
+Apply `supabase/migrations/20261129000100_limit_patient_daily_tokens.sql` after the shift
+queue migration, then apply
+`supabase/migrations/20261130000100_set_patient_cancellation_cutoff_to_60_minutes.sql`
+to update the cancellation window. Display codes use the shift initial (for example,
+`M-001` or `E-001`). Doctor and reception
 dashboards can switch between that doctor's shifts, and **Call Next** prioritizes
 emergency tickets before token number within the selected shift. Queue booking and
 calling remain on the existing Supabase/Next.js path; no FastAPI token service is needed.

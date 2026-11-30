@@ -113,9 +113,7 @@ export function formatCompactOpdSessions(sessions: OpdSession[]): string {
     .map(({ shift, start_time, end_time }) => {
       const start = formatCompactTime(start_time);
       const end = formatCompactTime(end_time);
-      const range = start.period === end.period
-        ? `${start.time}–${end.time} ${end.period}`
-        : `${start.time} ${start.period}–${end.time} ${end.period}`;
+      const range = `${start.time} ${start.period}–${end.time} ${end.period}`;
       const overnight = shift === 'Night' && end_time < start_time ? ' (+1d)' : '';
       return `${shift} ${range}${overnight}`;
     })
