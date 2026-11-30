@@ -9,7 +9,6 @@ import { createPortal } from 'react-dom';
 
 import { 
   Users, 
-  UserPlus, 
   Printer, 
   AlertCircle, 
   CheckCircle2, 
@@ -1327,7 +1326,7 @@ export default function ReceptionDeskPage() {
               disabled={!currentDoctor || !currentSlot}
               className="flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-blue-600 px-2.5 py-2 text-[10px] font-bold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 sm:gap-1.5 sm:px-2.5 sm:py-2.5 sm:text-xs lg:gap-2 lg:px-4"
             >
-              <UserPlus className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
+              <UserRound className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
               <span className="whitespace-nowrap">+ Add Walk-In</span>
             </button>
 
@@ -1360,9 +1359,7 @@ export default function ReceptionDeskPage() {
                 aria-expanded={showDoctorProfile}
                 aria-controls="doctor-profile-menu"
               >
-                <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-lg bg-white/20 text-[8px] font-black text-white sm:h-4 sm:w-4 sm:rounded-lg sm:text-[9px]">
-                  {(currentDoctor?.name?.trim().charAt(0) || 'D').toUpperCase()}
-                </span>
+                <UserRound className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
                 <span className="whitespace-nowrap">{currentDoctor?.name || 'Doctor'}</span>
                 <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-blue-100 transition-transform group-hover:text-white sm:h-4 sm:w-4 ${showDoctorProfile ? 'rotate-180' : ''}`} />
               </button>
@@ -1381,8 +1378,8 @@ export default function ReceptionDeskPage() {
                 >
                   <div className="border-b border-blue-100 bg-blue-50 px-4 py-4 text-slate-900">
                     <div className="flex items-start gap-3">
-                      <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-600 text-base font-black text-white shadow-sm">
-                        {(currentDoctor.name?.trim().charAt(0) || 'D').toUpperCase()}
+                      <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-sm">
+                        <UserRound className="h-6 w-6" />
                       </span>
                       <div className="min-w-0 flex-1">
                         <p className="whitespace-normal break-words text-sm font-black">{currentDoctor.name}</p>
