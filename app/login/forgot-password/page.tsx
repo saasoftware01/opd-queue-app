@@ -5,6 +5,11 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AlertCircle, ArrowLeft, KeyRound, ShieldCheck, Smartphone } from 'lucide-react';
 import { getErrorMessage } from '@/lib/error-message';
+import {
+  isValidIndianMobileNumber,
+  MOBILE_NUMBER_ERROR_MESSAGE,
+  sanitizeMobileNumberInput,
+} from '@/lib/mobile-number';
 import { isValidPassword, PASSWORD_PATTERN, PASSWORD_REQUIREMENT } from '@/lib/password-policy';
 import PasswordInput from '@/app/components/PasswordInput';
 
@@ -71,9 +76,9 @@ export default function ClinicForgotPasswordPage() {
     setErrorMessage('');
     setStatusMessage('');
 
-    const mobile = phone.replace(/\D/g, '');
-    if (!/^[6-9]\d{9}$/.test(mobile)) {
-      setErrorMessage('Enter the registered 10-digit account owner mobile number.');
+    const mobile = sanitizeMobileNumberInput(phone);
+    if (!isValidIndianMobileNumber(mobile)) {
+      setErrorMessage(MOBILE_NUMBER_ERROR_MESSAGE);
       return;
     }
 
@@ -121,9 +126,14 @@ export default function ClinicForgotPasswordPage() {
   };
 
   const handleResend = async () => {
-    const mobile = phone.replace(/\D/g, '');
     setErrorMessage('');
     setStatusMessage('');
+    const mobile = sanitizeMobileNumberInput(phone);
+    if (!isValidIndianMobileNumber(mobile)) {
+      setErrorMessage(MOBILE_NUMBER_ERROR_MESSAGE);
+      return;
+    }
+
     setLoading(true);
     try {
       await sendResetCode(mobile);
@@ -176,11 +186,12 @@ export default function ClinicForgotPasswordPage() {
                 id="clinic-reset-phone"
                 type="tel"
                 required
+                maxLength={10}
                 inputMode="numeric"
                 autoComplete="tel-national"
                 value={phone}
                 onChange={(event) => {
-                  setPhone(event.target.value.replace(/\D/g, '').slice(0, 10));
+                  setPhone(sanitizeMobileNumberInput(event.target.value));
                   setOtpRequested(false);
                   setOtp('');
                   setPassword('');

@@ -47,6 +47,7 @@ export default function DoctorDashboardPage() {
   const [actionLoading, setActionLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [successMsg, setSuccessMsg] = useState<string>('');
+  const [queueRealtimePaused, setQueueRealtimePaused] = useState(false);
 
   const [showTransferModal, setShowTransferModal] = useState<boolean>(false);
   const [targetDeptId, setTargetDeptId] = useState<string>('');
@@ -100,9 +101,9 @@ export default function DoctorDashboardPage() {
     void fetchQueue(currentDoctor.id, currentSlot.id);
   }, [currentDoctor, currentSlot]);
 
-  async function fetchQueue(docId: string, slotId: string) {
+  async function fetchQueue(docId: string, slotId: string, showLoading = true) {
     try {
-      setLoading(true);
+      if (showLoading) setLoading(true);
       const { data, error } = await supabase
         .from('tickets')
         .select('*, departments(*), doctors(*)')
@@ -132,7 +133,7 @@ export default function DoctorDashboardPage() {
     } catch (err: unknown) {
       console.error('Error fetching queue:', err);
     } finally {
-      setLoading(false);
+      if (showLoading) setLoading(false);
     }
   }
 
@@ -140,8 +141,34 @@ export default function DoctorDashboardPage() {
     if (!currentDoctor || !currentSlot) return;
 
     let isActive = true;
+    let fallbackRefreshInterval: number | undefined;
+    let isRefreshingFallback = false;
     const doctorId = currentDoctor.id;
     const slotId = currentSlot.id;
+    const refreshQueueFallback = async () => {
+      if (!isActive || isRefreshingFallback) return;
+      isRefreshingFallback = true;
+      try {
+        await fetchQueue(doctorId, slotId, false);
+      } finally {
+        isRefreshingFallback = false;
+      }
+    };
+    const startFallbackRefresh = () => {
+      setQueueRealtimePaused(true);
+      if (fallbackRefreshInterval !== undefined) return;
+      void refreshQueueFallback();
+      fallbackRefreshInterval = window.setInterval(() => {
+        if (document.visibilityState === 'visible') void refreshQueueFallback();
+      }, 5000);
+    };
+    const stopFallbackRefresh = () => {
+      if (fallbackRefreshInterval !== undefined) {
+        window.clearInterval(fallbackRefreshInterval);
+        fallbackRefreshInterval = undefined;
+      }
+      setQueueRealtimePaused(false);
+    };
     const channel = supabase
       .channel(`doctor-queue-changes-${doctorId}-${slotId}`)
       .on(
@@ -159,13 +186,16 @@ export default function DoctorDashboardPage() {
         }
       )
       .subscribe((status) => {
-        if (status === 'CHANNEL_ERROR' && isActive) {
-          setErrorMsg('Queue updates are temporarily paused. Please refresh to see the latest status.');
+        if (!isActive) return;
+        if (status === 'SUBSCRIBED') stopFallbackRefresh();
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          startFallbackRefresh();
         }
       });
 
     return () => {
       isActive = false;
+      if (fallbackRefreshInterval !== undefined) window.clearInterval(fallbackRefreshInterval);
       supabase.removeChannel(channel);
     };
   }, [currentDoctor, currentSlot]);
@@ -403,6 +433,12 @@ export default function DoctorDashboardPage() {
               <span>{errorMsg}</span>
             </div>
             <button onClick={() => setErrorMsg('')} className="text-red-500 hover:text-red-700 font-bold">&times;</button>
+          </div>
+        )}
+
+        {queueRealtimePaused && (
+          <div className="mb-6 p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-sm font-medium" role="status">
+            Live updates are interrupted. The queue is refreshing automatically while we reconnect.
           </div>
         )}
 
