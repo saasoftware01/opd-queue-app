@@ -20,6 +20,13 @@ import {
 } from '@/lib/opd-schedule';
 import type { DoctorSlot } from '@/lib/types';
 import { isValidPassword, PASSWORD_PATTERN, PASSWORD_REQUIREMENT } from '@/lib/password-policy';
+import {
+  isValidIndianMobileNumber,
+  limitMobileIdentifierDigits,
+  MOBILE_NUMBER_ERROR_MESSAGE,
+  normalizeStoredMobileNumber,
+  sanitizeMobileNumberInput,
+} from '@/lib/mobile-number';
 import { getClinicDateString, getClinicDateTimeParts } from '@/lib/clinic-day';
 import {
   DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE,
@@ -538,6 +545,20 @@ function DoctorBookingDirectoryContent() {
   const [patientGender, setPatientGender] = useState('');
   const bookingDate = getClinicDateString(currentTime);
   const [selectedSlotId, setSelectedSlotId] = useState('');
+  const selectedBookingSlot = selectedDoctor?.slots.find(
+    (slot) => slot.id === selectedSlotId && slot.is_active
+  ) || null;
+  const isSelectedBookingSlotPastEnd = Boolean(
+    selectedBookingSlot
+    && isDoctorSlotPastEnd(selectedBookingSlot, bookingDate, currentTime)
+  );
+  const isSelectedBookingSlotUnavailable = !selectedBookingSlot
+    || isSelectedBookingSlotPastEnd
+    || Boolean(selectedDoctor && (
+      selectedDoctor.opd_status === 'PAUSED'
+      || selectedDoctor.opd_holiday_dates.includes(bookingDate)
+      || selectedDoctor.weekly_off_days.includes(getWeekdayForClinicDate(bookingDate))
+    ));
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -622,11 +643,11 @@ function DoctorBookingDirectoryContent() {
     patientPhoneDigits.length > 0 &&
     /^\+?[\d\s()-]+$/.test(authIdentifier.trim());
   const patientPhoneLengthError =
-    isPatientPhoneInput && patientPhoneDigits.length !== 10
-      ? 'Please enter 10 digit mobile number.'
+    isPatientPhoneInput && !isValidIndianMobileNumber(patientPhoneDigits)
+      ? MOBILE_NUMBER_ERROR_MESSAGE
       : '';
   const isPatientMobile =
-    /^[6-9]\d{9}$/.test(patientPhoneDigits) &&
+    isValidIndianMobileNumber(patientPhoneDigits) &&
     /^\+?[\d\s()-]+$/.test(authIdentifier.trim());
   const fetchReferralSystemSetting = useCallback(async () => {
     const response = await fetch('/api/platform/referral-settings', { cache: 'no-store' });
@@ -696,7 +717,7 @@ function DoctorBookingDirectoryContent() {
     const fullName = user.user_metadata?.full_name;
     const userPhone = user.user_metadata?.phone;
     if (typeof fullName === 'string') setPatientName(fullName);
-    if (typeof userPhone === 'string') setPhone(userPhone);
+    if (typeof userPhone === 'string') setPhone(normalizeStoredMobileNumber(userPhone));
     setShowAuthModal(false);
   }, []);
 
@@ -1106,7 +1127,9 @@ function DoctorBookingDirectoryContent() {
           if (error) throw error;
           sessionData = data;
         } else {
-          throw new Error('Enter a valid email address or 10-digit mobile number.');
+          throw new Error(isPatientPhoneInput
+            ? MOBILE_NUMBER_ERROR_MESSAGE
+            : 'Enter a valid email address or 10-digit mobile number.');
         }
 
         if (!sessionData.user) throw new Error('Unable to sign in. Please try again.');
@@ -1129,10 +1152,10 @@ function DoctorBookingDirectoryContent() {
         applyAuthenticatedUser(sessionData.user);
       } else {
         if (!isValidPassword(authPassword)) throw new Error(PASSWORD_REQUIREMENT);
-        const cleanPhone = phone.trim().replace(/\D/g, '');
+        const cleanPhone = sanitizeMobileNumberInput(phone);
         if (!patientName.trim()) throw new Error('Please enter your full name.');
-        if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
-          throw new Error('Please enter a valid 10-digit mobile number.');
+        if (!isValidIndianMobileNumber(cleanPhone)) {
+          throw new Error(MOBILE_NUMBER_ERROR_MESSAGE);
         }
         if (!authEmail.trim()) throw new Error('Please enter your email address.');
 
@@ -1265,9 +1288,9 @@ function DoctorBookingDirectoryContent() {
     if (!patientOtpPurpose) return;
 
     const rawPhone = patientOtpPurpose === 'password_reset' ? resetPhone : phone;
-    const cleanPhone = rawPhone.trim().replace(/\D/g, '');
-    if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
-      setAuthError('Enter a valid 10-digit mobile number.');
+    const cleanPhone = sanitizeMobileNumberInput(rawPhone);
+    if (!isValidIndianMobileNumber(cleanPhone)) {
+      setAuthError(MOBILE_NUMBER_ERROR_MESSAGE);
       return;
     }
 
@@ -1303,9 +1326,9 @@ function DoctorBookingDirectoryContent() {
     setAuthNotice('');
 
     try {
-      const cleanPhone = resetPhone.trim().replace(/\D/g, '');
-      if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
-        throw new Error('Enter the registered 10-digit mobile number.');
+      const cleanPhone = sanitizeMobileNumberInput(resetPhone);
+      if (!isValidIndianMobileNumber(cleanPhone)) {
+        throw new Error(MOBILE_NUMBER_ERROR_MESSAGE);
       }
 
       if (!patientOtpSent) {
@@ -2261,9 +2284,9 @@ function DoctorBookingDirectoryContent() {
         throw new Error('The selected OPD slot has already ended.');
       }
 
-      const cleanPhone = phone.trim().replace(/\D/g, '');
-      if (cleanPhone.length < 10) {
-        throw new Error('Please enter a valid 10-digit mobile number.');
+      const cleanPhone = sanitizeMobileNumberInput(phone);
+      if (!isValidIndianMobileNumber(cleanPhone)) {
+        throw new Error(MOBILE_NUMBER_ERROR_MESSAGE);
       }
       const age = Number(patientAge);
       if (!Number.isInteger(age) || age < 0 || age > 120) {
@@ -3684,7 +3707,7 @@ function DoctorBookingDirectoryContent() {
                 How was your visit?
               </h2>
               <p id="patient-feedback-description" className="mt-2 text-center text-sm text-slate-600">
-                Rate your consultation with Dr. <span className="font-bold text-slate-800">{confirmedTicket.doctor_name}</span>
+                Rate your consultation with Dr. <span className="font-bold text-slate-800">{confirmedTicket.doctor_name.replace(/^(?:Dr\.?\s*)+/i, '')}</span>
               </p>
 
               <div className="mt-6 flex justify-center gap-2" role="radiogroup" aria-label="Rate your consultation">
@@ -4468,6 +4491,11 @@ function DoctorBookingDirectoryContent() {
                   No OPD slots are configured for this doctor yet.
                 </p>
               )}
+              {isSelectedBookingSlotPastEnd && (
+                <p role="status" className="text-xs font-semibold text-amber-700">
+                  This OPD slot has ended. Select another available slot to continue.
+                </p>
+              )}
               <div>
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                   Patient Full Name *
@@ -4535,7 +4563,8 @@ function DoctorBookingDirectoryContent() {
                     required
                     maxLength={10}
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
+                    inputMode="numeric"
+                    onChange={(e) => setPhone(sanitizeMobileNumberInput(e.target.value))}
                     placeholder="e.g. 9876543210"
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-10 pr-4 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                   />
@@ -4559,8 +4588,8 @@ function DoctorBookingDirectoryContent() {
 
                 <button
                   type="submit"
-                  disabled={submitting}
-                  className="w-2/3 py-3 rounded-xl shadow-md text-xs font-black text-white bg-blue-600 hover:bg-blue-700 active:scale-95 disabled:opacity-50 transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                  disabled={submitting || isSelectedBookingSlotUnavailable}
+                  className="w-2/3 py-3 rounded-xl shadow-md text-xs font-black text-white bg-blue-600 hover:bg-blue-700 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 transition-all cursor-pointer flex items-center justify-center gap-1.5"
                 >
                   <Ticket className="w-4 h-4" />
                   <span>
@@ -4714,7 +4743,7 @@ function DoctorBookingDirectoryContent() {
                       autoComplete="tel"
                       value={phone}
                       onChange={(e) => {
-                        const nextPhone = e.target.value;
+                        const nextPhone = sanitizeMobileNumberInput(e.target.value);
                         setPhone(nextPhone);
                         setPatientOtpScheduledDeletionAt(null);
                         if (nextPhone !== phone) {
@@ -4784,16 +4813,7 @@ function DoctorBookingDirectoryContent() {
                     inputMode={isPatientEmail ? 'email' : 'tel'}
                     value={authIdentifier}
                     onChange={(e) => {
-                      const value = e.target.value;
-                      if (/^[\d\s()+-]*$/.test(value)) {
-                        let digitCount = 0;
-                        setAuthIdentifier(value.replace(/\d/g, (digit) => {
-                          digitCount += 1;
-                          return digitCount <= 10 ? digit : '';
-                        }));
-                      } else {
-                        setAuthIdentifier(value);
-                      }
+                      setAuthIdentifier(limitMobileIdentifierDigits(e.target.value));
                       setAuthError('');
                       setAuthNotice('');
                       setPatientOtpPurpose(null);
@@ -4824,7 +4844,7 @@ function DoctorBookingDirectoryContent() {
                     inputMode="numeric"
                     value={resetPhone}
                     disabled={patientOtpSent}
-                    onChange={(e) => setResetPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                    onChange={(e) => setResetPhone(sanitizeMobileNumberInput(e.target.value))}
                     placeholder="Enter your registered 10-digit mobile number"
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden disabled:opacity-60"
                   />
@@ -4932,9 +4952,7 @@ function DoctorBookingDirectoryContent() {
                   disabled={
                     authLoading
                     || (!patientOtpSent && activePatientOtpCooldownSeconds > 0)
-                    || (patientOtpSent
-                      ? !patientOtp || !resetPassword
-                      : !/^[6-9]\d{9}$/.test(resetPhone.replace(/\D/g, '')))
+                    || (patientOtpSent && (!patientOtp || !resetPassword))
                   }
                   className="w-full mt-2 py-3.5 rounded-xl shadow-md text-xs font-black text-white bg-blue-600 hover:bg-blue-700 active:scale-95 disabled:opacity-50 transition-all cursor-pointer"
                 >

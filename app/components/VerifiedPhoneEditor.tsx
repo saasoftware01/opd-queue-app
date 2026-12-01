@@ -3,6 +3,12 @@
 import { useEffect, useState } from 'react';
 import type { SupabaseClient, User } from '@supabase/supabase-js';
 import { AlertCircle, CheckCircle2, Phone, ShieldCheck } from 'lucide-react';
+import {
+  isValidIndianMobileNumber,
+  MOBILE_NUMBER_ERROR_MESSAGE,
+  normalizeStoredMobileNumber,
+  sanitizeMobileNumberInput,
+} from '@/lib/mobile-number';
 
 type Audience = 'clinic' | 'patient';
 
@@ -18,8 +24,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function getPhoneDigits(value: string) {
-  const digits = value.replace(/\D/g, '');
-  return digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits;
+  return normalizeStoredMobileNumber(value);
 }
 
 export default function VerifiedPhoneEditor({
@@ -96,8 +101,8 @@ export default function VerifiedPhoneEditor({
     setErrorMessage('');
     setStatusMessage('');
     const mobile = getPhoneDigits(phone);
-    if (!/^[6-9]\d{9}$/.test(mobile)) {
-      setErrorMessage('Enter a valid 10-digit Indian mobile number.');
+    if (!isValidIndianMobileNumber(mobile)) {
+      setErrorMessage(MOBILE_NUMBER_ERROR_MESSAGE);
       return;
     }
     if (mobile === initialDigits) {
@@ -119,8 +124,8 @@ export default function VerifiedPhoneEditor({
     setErrorMessage('');
     setStatusMessage('');
     const mobile = getPhoneDigits(phone);
-    if (!/^[6-9]\d{9}$/.test(mobile)) {
-      setErrorMessage('Enter a valid 10-digit Indian mobile number.');
+    if (!isValidIndianMobileNumber(mobile)) {
+      setErrorMessage(MOBILE_NUMBER_ERROR_MESSAGE);
       return;
     }
     if (otpPhone !== mobile) {
@@ -183,11 +188,12 @@ export default function VerifiedPhoneEditor({
           <Phone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
             type="tel"
+            maxLength={10}
             inputMode="numeric"
             autoComplete="tel-national"
             value={phone}
             onChange={(event) => {
-              setPhone(event.target.value.replace(/\D/g, '').slice(0, 12));
+              setPhone(sanitizeMobileNumberInput(event.target.value));
               setOtp('');
               setOtpPhone('');
               setOtpSent(false);

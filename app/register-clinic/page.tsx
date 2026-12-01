@@ -5,6 +5,11 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase/client';
 import { getErrorMessage } from '@/lib/error-message';
+import {
+  isValidIndianMobileNumber,
+  MOBILE_NUMBER_ERROR_MESSAGE,
+  sanitizeMobileNumberInput,
+} from '@/lib/mobile-number';
 import { isValidPassword, PASSWORD_PATTERN, PASSWORD_REQUIREMENT } from '@/lib/password-policy';
 import IndianCityField from '@/app/components/IndianCityField';
 import PasswordInput from '@/app/components/PasswordInput';
@@ -81,9 +86,9 @@ export default function RegisterClinicPage() {
   };
 
   const handleOwnerOtpResend = async () => {
-    const mobile = ownerPhone.replace(/\D/g, '');
-    if (!/^[6-9]\d{9}$/.test(mobile)) {
-      setErrorMsg('Enter a valid 10-digit account owner mobile number.');
+    const mobile = sanitizeMobileNumberInput(ownerPhone);
+    if (!isValidIndianMobileNumber(mobile)) {
+      setErrorMsg(MOBILE_NUMBER_ERROR_MESSAGE);
       return;
     }
 
@@ -111,9 +116,14 @@ export default function RegisterClinicPage() {
       setErrorMsg('Select a city from the Indian city suggestions.');
       return;
     }
-    const ownerMobile = ownerPhone.replace(/\D/g, '');
-    if (!/^[6-9]\d{9}$/.test(ownerMobile)) {
-      setErrorMsg('Enter a valid 10-digit account owner mobile number.');
+    const ownerMobile = sanitizeMobileNumberInput(ownerPhone);
+    if (!isValidIndianMobileNumber(ownerMobile)) {
+      setErrorMsg(MOBILE_NUMBER_ERROR_MESSAGE);
+      return;
+    }
+    const clinicMobile = sanitizeMobileNumberInput(phone);
+    if (phone && !isValidIndianMobileNumber(clinicMobile)) {
+      setErrorMsg(MOBILE_NUMBER_ERROR_MESSAGE);
       return;
     }
     setLoading(true);
@@ -198,7 +208,7 @@ export default function RegisterClinicPage() {
             owner_id: userId,
             name: clinicName.trim(),
             type: orgType,
-            phone: phone.trim() || null,
+            phone: clinicMobile || null,
             city,
             address: clinicAddress.trim(),
           },
@@ -551,11 +561,12 @@ export default function RegisterClinicPage() {
                 <input
                   type="tel"
                   required
+                  maxLength={10}
                   inputMode="numeric"
                   autoComplete="tel-national"
                   value={ownerPhone}
                   onChange={(event) => {
-                    setOwnerPhone(event.target.value.replace(/\D/g, '').slice(0, 10));
+                    setOwnerPhone(sanitizeMobileNumberInput(event.target.value));
                     setOwnerOtpSent(false);
                     setOwnerOtpPhone('');
                     setOwnerOtp('');
@@ -604,8 +615,10 @@ export default function RegisterClinicPage() {
                 </label>
                 <input
                   type="tel"
+                  maxLength={10}
+                  inputMode="numeric"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
+                  onChange={(e) => setPhone(sanitizeMobileNumberInput(e.target.value))}
                   placeholder="10-digit mobile number"
                   className="mt-1 w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
                 />

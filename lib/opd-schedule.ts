@@ -198,5 +198,6 @@ export function getPreferredDoctorSlot(
     })
     .sort((left, right) => left.start_time.localeCompare(right.start_time))[0];
 
-  return nextSlot || [...slots].sort((left, right) => left.start_time.localeCompare(right.start_time))[0];
+  const orderedSlots = [...slots].sort((left, right) => left.start_time.localeCompare(right.start_time));
+  return nextSlot || orderedSlots[orderedSlots.length - 1] || null;
 }

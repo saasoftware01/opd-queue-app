@@ -5,6 +5,11 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase/client';
 import { getErrorMessage } from '@/lib/error-message';
+import {
+  isValidIndianMobileNumber,
+  limitMobileIdentifierDigits,
+  MOBILE_NUMBER_ERROR_MESSAGE,
+} from '@/lib/mobile-number';
 import { 
   Stethoscope, 
   AlertCircle, 
@@ -36,12 +41,9 @@ export default function LoginPage() {
   const phoneDigits = trimmedIdentifier.replace(/\D/g, '');
   const isEmail = trimmedIdentifier.includes('@');
   const isPhoneInput = !isEmail && /^[+]?[\d\s()-]+$/.test(trimmedIdentifier);
-  const isMobile = isPhoneInput && (
-    /^[6-9]\d{9}$/.test(phoneDigits)
-    || /^91[6-9]\d{9}$/.test(phoneDigits)
-  );
+  const isMobile = isPhoneInput && isValidIndianMobileNumber(phoneDigits);
   const phoneLengthError = isPhoneInput && !isMobile
-    ? 'Enter a valid 10-digit Indian mobile number.'
+    ? MOBILE_NUMBER_ERROR_MESSAGE
     : '';
 
   const completeLogin = async (userId: string, userEmail: string) => {
@@ -150,7 +152,9 @@ export default function LoginPage() {
         userId = sessionData.user.id;
         userEmail = sessionData.user.email?.toLowerCase() || '';
       } else {
-        throw new Error('Enter a valid email address or 10-digit mobile number.');
+        throw new Error(isPhoneInput
+          ? MOBILE_NUMBER_ERROR_MESSAGE
+          : 'Enter a valid email address or 10-digit mobile number.');
       }
 
       await completeLogin(userId, userEmail);
@@ -262,9 +266,9 @@ export default function LoginPage() {
           <div className="bg-white rounded-3xl p-6 sm:p-10 shadow-xl shadow-slate-200/60 border border-slate-200/80">
             
             <div className="mb-8">
-              <h2 className="text-2xl font-black text-slate-900 tracking-tight">Welcome Back</h2>
+              <h2 className="text-2xl font-black text-slate-900 tracking-tight">Sign in to MediQueue</h2>
               <p className="text-xs text-slate-500 mt-1">
-                Sign in with your clinic account email or mobile number and password.
+                For doctors, receptionists, and clinic administrators.
               </p>
             </div>
 
@@ -304,16 +308,7 @@ export default function LoginPage() {
                     inputMode={isEmail ? 'email' : 'tel'}
                     value={identifier}
                     onChange={(e) => {
-                      const value = e.target.value;
-                      if (/^[\d\s()+-]*$/.test(value)) {
-                        let digitCount = 0;
-                        setIdentifier(value.replace(/\d/g, (digit) => {
-                          digitCount += 1;
-                          return digitCount <= 12 ? digit : '';
-                        }));
-                      } else {
-                        setIdentifier(value);
-                      }
+                      setIdentifier(limitMobileIdentifierDigits(e.target.value));
                       if (errorMsg) setErrorMsg('');
                     }}
                     placeholder="Email or 10-digit mobile number"

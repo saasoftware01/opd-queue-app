@@ -45,11 +45,17 @@ import {
   OPD_TIME_OPTIONS,
   OPD_SHIFTS,
   getPreferredDoctorSlot,
+  isDoctorSlotPastEnd,
   formatDoctorSlotTiming,
   OpdSessionShift,
   OpdSession,
 } from '@/lib/opd-schedule';
 import { getErrorMessage } from '@/lib/error-message';
+import {
+  isValidIndianMobileNumber,
+  MOBILE_NUMBER_ERROR_MESSAGE,
+  sanitizeMobileNumberInput,
+} from '@/lib/mobile-number';
 import { readPushNotificationResponse } from '@/lib/push-notification-response';
 import IndianCityField from '@/app/components/IndianCityField';
 import VerifiedPhoneEditor from '@/app/components/VerifiedPhoneEditor';
@@ -110,6 +116,17 @@ interface QueueTicket {
 
 const HISTORY_PAGE_SIZE = 10;
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+type HistoryShiftFilter = 'all' | 'morning' | 'evening';
+
+function getHistoryTicketShift(ticket: QueueTicket): Exclude<HistoryShiftFilter, 'all'> | null {
+  const slotName = ticket.doctor_slots?.slot_name.trim().toLowerCase();
+  if (slotName === 'morning' || slotName === 'evening') return slotName;
+
+  const tokenPrefix = ticket.token_code.slice(0, 2).toUpperCase();
+  if (tokenPrefix === 'M-') return 'morning';
+  if (tokenPrefix === 'E-') return 'evening';
+  return null;
+}
 
 function formatCurrency(amount: number): string {
   return `₹${amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -130,9 +147,13 @@ export default function ReceptionDeskPage() {
     () => doctors.find((doctor) => doctor.id === selectedDoctorId) || null,
     [doctors, selectedDoctorId]
   );
+  const [currentTime, setCurrentTime] = useState(() => new Date());
   const currentSlot = useMemo(
     () => currentDoctor?.slots.find((slot) => slot.id === selectedSlotId) || null,
     [currentDoctor, selectedSlotId]
+  );
+  const currentSlotHasEnded = Boolean(
+    currentSlot && isDoctorSlotPastEnd(currentSlot, getClinicDateString(currentTime), currentTime)
   );
   const currentClinic = useMemo(
     () => clinics.find((clinic) => clinic.id === currentDoctor?.clinic_id) || null,
@@ -152,6 +173,7 @@ export default function ReceptionDeskPage() {
   const [historySearch, setHistorySearch] = useState('');
   const [historyStatus, setHistoryStatus] = useState<'all' | QueueTicket['status']>('all');
   const [historyPaymentMode, setHistoryPaymentMode] = useState<'all' | 'unrecorded' | 'CASH' | 'UPI' | 'CARD' | 'OTHER' | 'NONE'>('all');
+  const [historyShiftFilter, setHistoryShiftFilter] = useState<HistoryShiftFilter>('all');
   const [historyPage, setHistoryPage] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
@@ -183,6 +205,7 @@ export default function ReceptionDeskPage() {
   const [actionLoading, setActionLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [successMsg, setSuccessMsg] = useState<string>('');
+  const [queueRealtimePaused, setQueueRealtimePaused] = useState(false);
   const [showClinicQrModal, setShowClinicQrModal] = useState(false);
   const [clinicQrDataUrl, setClinicQrDataUrl] = useState('');
   const [clinicQrError, setClinicQrError] = useState('');
@@ -342,12 +365,71 @@ export default function ReceptionDeskPage() {
 
   // Walk-in Registration Modal States
   const [showWalkinModal, setShowWalkinModal] = useState<boolean>(false);
+  const [walkinErrorMsg, setWalkinErrorMsg] = useState('');
+  const [returningPatientMatch, setReturningPatientMatch] = useState<
+    Pick<QueueTicket, 'patient_name' | 'patient_age' | 'patient_gender'> | null
+  >(null);
+  const [returningPatientLookupLoading, setReturningPatientLookupLoading] = useState(false);
+  const [returningPatientLookupError, setReturningPatientLookupError] = useState('');
   const [patientName, setPatientName] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [patientAge, setPatientAge] = useState('');
   const [patientGender, setPatientGender] = useState('');
   const [paymentMode, setPaymentMode] = useState<'CASH' | 'UPI'>('CASH');
   const [notes, setNotes] = useState('');
+
+  useEffect(() => {
+    const phoneDigits = phoneNumber.replace(/\D/g, '');
+    if (!showWalkinModal || phoneDigits.length !== 10 || !currentDoctor) return;
+
+    let isCurrentRequest = true;
+    const timeout = window.setTimeout(() => {
+      const lookupReturningPatient = async () => {
+        setReturningPatientLookupLoading(true);
+        setReturningPatientLookupError('');
+
+        try {
+          const ticketsQuery = supabase
+            .from('tickets')
+            .select('patient_name, patient_age, patient_gender, created_at, doctors!inner(clinic_id)')
+            .eq('phone_number', phoneDigits);
+          const scopedTicketsQuery = currentDoctor.clinic_id
+            ? ticketsQuery.eq('doctors.clinic_id', currentDoctor.clinic_id)
+            : ticketsQuery.eq('doctor_id', currentDoctor.id);
+          const { data, error } = await scopedTicketsQuery
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          if (error) throw error;
+          if (isCurrentRequest) {
+            setReturningPatientMatch(data
+              ? {
+                  patient_name: data.patient_name,
+                  patient_age: data.patient_age ?? undefined,
+                  patient_gender: data.patient_gender ?? undefined,
+                }
+              : null);
+          }
+        } catch (error: unknown) {
+          console.error('Returning patient lookup failed:', error);
+          if (isCurrentRequest) {
+            setReturningPatientMatch(null);
+            setReturningPatientLookupError('Could not check clinic records. You can enter the details manually.');
+          }
+        } finally {
+          if (isCurrentRequest) setReturningPatientLookupLoading(false);
+        }
+      };
+
+      void lookupReturningPatient();
+    }, 300);
+
+    return () => {
+      isCurrentRequest = false;
+      window.clearTimeout(timeout);
+    };
+  }, [currentDoctor, phoneNumber, showWalkinModal]);
 
   // Print Slip State
   const [selectedTicketForPrint, setSelectedTicketForPrint] = useState<QueueTicket | null>(null);
@@ -437,14 +519,64 @@ export default function ReceptionDeskPage() {
     void fetchDoctorQueue(currentDoctor.id, currentSlot.id);
   }, [currentDoctor, currentSlot]);
 
+  useEffect(() => {
+    let clockTimeout: number;
+
+    const refreshClock = () => {
+      setCurrentTime(new Date());
+      clockTimeout = window.setTimeout(
+        refreshClock,
+        60_000 - (Date.now() % 60_000) + 10
+      );
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      window.clearTimeout(clockTimeout);
+      refreshClock();
+    };
+
+    refreshClock();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.clearTimeout(clockTimeout);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
+
   // 3. Realtime Queue Synchronization
   useEffect(() => {
     if (!currentDoctor || !currentSlot) return;
 
     let isActive = true;
+    let fallbackRefreshInterval: number | undefined;
+    let isRefreshingFallback = false;
     const departmentId = currentDoctor.department_id;
     const doctorId = currentDoctor.id;
     const slotId = currentSlot.id;
+    const refreshQueueFallback = async () => {
+      if (!isActive || isRefreshingFallback) return;
+      isRefreshingFallback = true;
+      try {
+        await fetchDoctorQueue(doctorId, slotId);
+      } finally {
+        isRefreshingFallback = false;
+      }
+    };
+    const startFallbackRefresh = () => {
+      setQueueRealtimePaused(true);
+      if (fallbackRefreshInterval !== undefined) return;
+      void refreshQueueFallback();
+      fallbackRefreshInterval = window.setInterval(() => {
+        if (document.visibilityState === 'visible') void refreshQueueFallback();
+      }, 5000);
+    };
+    const stopFallbackRefresh = () => {
+      if (fallbackRefreshInterval !== undefined) {
+        window.clearInterval(fallbackRefreshInterval);
+        fallbackRefreshInterval = undefined;
+      }
+      setQueueRealtimePaused(false);
+    };
     const channel = supabase
       .channel(`reception-queue-sync-${departmentId}-${slotId}`)
       .on(
@@ -462,13 +594,16 @@ export default function ReceptionDeskPage() {
         }
       )
       .subscribe((status) => {
-        if (status === 'CHANNEL_ERROR' && isActive) {
-          setErrorMsg('Queue updates are temporarily paused. Please refresh to see the latest status.');
+        if (!isActive) return;
+        if (status === 'SUBSCRIBED') stopFallbackRefresh();
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          startFallbackRefresh();
         }
       });
 
     return () => {
       isActive = false;
+      if (fallbackRefreshInterval !== undefined) window.clearInterval(fallbackRefreshInterval);
       supabase.removeChannel(channel);
     };
   }, [currentDoctor, currentSlot]);
@@ -832,21 +967,27 @@ export default function ReceptionDeskPage() {
     e.preventDefault();
     if (!patientName.trim() || !currentDoctor) return;
     if (!currentSlot) {
-      setErrorMsg('Select an OPD shift before creating a walk-in token.');
+      setWalkinErrorMsg('Select an OPD shift before creating a walk-in token.');
       return;
     }
-    if (!phoneNumber.trim()) {
-      setErrorMsg('Please enter a phone number.');
+    if (isDoctorSlotPastEnd(currentSlot, getClinicDateString(), new Date())) {
+      setWalkinErrorMsg('This OPD shift has ended. Select an available shift to create a token.');
       return;
     }
-    const age = Number(patientAge);
-    if (!Number.isInteger(age) || age < 0 || age > 120 || !patientGender) {
-      setErrorMsg('Please enter a valid patient age and select a gender.');
+    const normalizedPhoneNumber = sanitizeMobileNumberInput(phoneNumber);
+    if (!isValidIndianMobileNumber(normalizedPhoneNumber)) {
+      setWalkinErrorMsg(MOBILE_NUMBER_ERROR_MESSAGE);
+      return;
+    }
+    const ageInput = patientAge.trim();
+    const age = ageInput ? Number(ageInput) : null;
+    if (age !== null && (!Number.isInteger(age) || age < 0 || age > 120)) {
+      setWalkinErrorMsg('Please enter a valid patient age between 0 and 120.');
       return;
     }
 
     setActionLoading(true);
-    setErrorMsg('');
+    setWalkinErrorMsg('');
     setSuccessMsg('');
 
     try {
@@ -859,10 +1000,10 @@ export default function ReceptionDeskPage() {
         .insert([
           {
             patient_name: patientName.trim(),
-            phone_number: phoneNumber.trim(),
+            phone_number: normalizedPhoneNumber,
             booking_source: 'reception_walkin',
             patient_age: age,
-            patient_gender: patientGender,
+            patient_gender: patientGender || null,
             department_id: currentDoctor.department_id,
             doctor_id: currentDoctor.id,
             slot_id: currentSlot.id,
@@ -886,12 +1027,14 @@ export default function ReceptionDeskPage() {
       setPhoneNumber('');
       setPatientAge('');
       setPatientGender('');
+      setReturningPatientMatch(null);
+      setReturningPatientLookupError('');
       setNotes('');
       setPaymentMode('CASH');
 
       if (currentSlot) fetchDoctorQueue(currentDoctor.id, currentSlot.id);
     } catch (err: unknown) {
-      setErrorMsg(getErrorMessage(err, 'Failed to create walk-in token'));
+      setWalkinErrorMsg(getErrorMessage(err, 'Failed to create walk-in token'));
     } finally {
       setActionLoading(false);
     }
@@ -901,6 +1044,10 @@ export default function ReceptionDeskPage() {
     if (!currentDoctor || actionLoading) return;
     if (!currentSlot) {
       setErrorMsg('Select an OPD shift before creating a quick token.');
+      return;
+    }
+    if (isDoctorSlotPastEnd(currentSlot, getClinicDateString(), new Date())) {
+      setErrorMsg('This OPD shift has ended. Select an available shift to create a token.');
       return;
     }
 
@@ -1173,8 +1320,22 @@ export default function ReceptionDeskPage() {
     });
   }, [historyPaymentMode, historySearch, historyStatus, historyTickets]);
 
-  const historyPageCount = Math.max(1, Math.ceil(filteredHistoryTickets.length / HISTORY_PAGE_SIZE));
-  const visibleHistoryTickets = filteredHistoryTickets.slice(
+  const historyShiftCounts = useMemo(() => {
+    const counts = { all: historyTickets.length, morning: 0, evening: 0 };
+    for (const ticket of historyTickets) {
+      const shift = getHistoryTicketShift(ticket);
+      if (shift) counts[shift] += 1;
+    }
+    return counts;
+  }, [historyTickets]);
+  const shiftFilteredHistoryTickets = useMemo(
+    () => filteredHistoryTickets.filter((ticket) =>
+      historyShiftFilter === 'all' || getHistoryTicketShift(ticket) === historyShiftFilter
+    ),
+    [filteredHistoryTickets, historyShiftFilter]
+  );
+  const historyPageCount = Math.max(1, Math.ceil(shiftFilteredHistoryTickets.length / HISTORY_PAGE_SIZE));
+  const visibleHistoryTickets = shiftFilteredHistoryTickets.slice(
     historyPage * HISTORY_PAGE_SIZE,
     (historyPage + 1) * HISTORY_PAGE_SIZE
   );
@@ -1322,8 +1483,15 @@ export default function ReceptionDeskPage() {
 
             {/* Quick Add Walk-in Button */}
             <button
-              onClick={() => setShowWalkinModal(true)}
-              disabled={!currentDoctor || !currentSlot}
+              onClick={() => {
+                setWalkinErrorMsg('');
+                setReturningPatientMatch(null);
+                setReturningPatientLookupError('');
+                setReturningPatientLookupLoading(false);
+                setShowWalkinModal(true);
+              }}
+              disabled={!currentDoctor || !currentSlot || currentSlotHasEnded}
+              title={currentSlotHasEnded ? 'This OPD shift has ended' : undefined}
               className="flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-blue-600 px-2.5 py-2 text-[10px] font-bold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 sm:gap-1.5 sm:px-2.5 sm:py-2.5 sm:text-xs lg:gap-2 lg:px-4"
             >
               <UserRound className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
@@ -1333,9 +1501,9 @@ export default function ReceptionDeskPage() {
             {/* Zero-typing walk-in token */}
             <button
               onClick={() => setShowQuickTokenModal(true)}
-              disabled={actionLoading || !currentDoctor || !currentSlot}
+              disabled={actionLoading || !currentDoctor || !currentSlot || currentSlotHasEnded}
+              title={currentSlotHasEnded ? 'This OPD shift has ended' : 'Generate a token without entering patient details'}
               className="flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-blue-600 px-2.5 py-2 text-[10px] font-bold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 sm:gap-1.5 sm:px-2.5 sm:py-2.5 sm:text-xs lg:gap-2 lg:px-4"
-              title="Generate a token without entering patient details"
             >
               <Printer className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
               <span className="whitespace-nowrap">Quick Token</span>
@@ -1467,6 +1635,18 @@ export default function ReceptionDeskPage() {
           </div>
         )}
 
+        {queueRealtimePaused && (
+          <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-sm font-semibold" role="status">
+            Live updates are interrupted. The queue is refreshing automatically while we reconnect.
+          </div>
+        )}
+
+        {currentSlotHasEnded && currentSlot && (
+          <div className="p-4 rounded-xl border border-amber-200 bg-amber-50 text-sm font-semibold text-amber-800" role="status">
+            {currentSlot.slot_name} shift hours have ended. Existing waiting tokens remain in this queue and can still be served; new tokens are disabled.
+          </div>
+        )}
+
         {successMsg && (
           <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm font-semibold flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -1489,16 +1669,16 @@ export default function ReceptionDeskPage() {
                   <button
                     key={slot.id}
                     type="button"
-                    aria-pressed={selectedSlotId === slot.id}
+                    aria-pressed={currentSlot?.id === slot.id}
                     onClick={() => setSelectedSlotId(slot.id)}
                     className={`flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-2 py-2.5 text-center text-xs transition-colors sm:flex-row sm:gap-2 sm:px-4 sm:text-sm ${
-                      selectedSlotId === slot.id
+                      currentSlot?.id === slot.id
                         ? 'bg-blue-600 text-white shadow-sm'
                         : 'text-slate-700 hover:bg-slate-100'
                     }`}
                   >
                     <span className="font-bold">{slot.slot_name}</span>
-                    <span className={`whitespace-nowrap text-[10px] sm:text-xs ${selectedSlotId === slot.id ? 'text-blue-100' : 'text-slate-500'}`}>
+                    <span className={`whitespace-nowrap text-[10px] sm:text-xs ${currentSlot?.id === slot.id ? 'text-blue-100' : 'text-slate-500'}`}>
                       {formatDoctorSlotTiming(slot)}
                     </span>
                   </button>
@@ -2079,6 +2259,34 @@ export default function ReceptionDeskPage() {
             </div>
           )}
 
+          <div className="flex flex-col gap-3 border-b border-slate-200 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <h4 className="text-sm font-bold text-slate-800">Queue List</h4>
+            <div className="inline-flex w-fit rounded-xl border border-slate-200 bg-slate-100 p-1" role="group" aria-label="Filter queue list by shift">
+              {([
+                ['all', 'All'],
+                ['morning', 'Morning'],
+                ['evening', 'Evening'],
+              ] as const).map(([shift, label]) => (
+                <button
+                  key={shift}
+                  type="button"
+                  aria-pressed={historyShiftFilter === shift}
+                  onClick={() => {
+                    setHistoryShiftFilter(shift);
+                    setHistoryPage(0);
+                  }}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
+                    historyShiftFilter === shift
+                      ? 'bg-white text-blue-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {label} ({historyShiftCounts[shift]})
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-200">
               <thead className="bg-slate-50">
@@ -2100,8 +2308,14 @@ export default function ReceptionDeskPage() {
                   <tr><td colSpan={10} className="py-10 text-center text-xs text-rose-600">Choose a valid date range to view token outcomes.</td></tr>
                 ) : historyLoading ? (
                   <tr><td colSpan={10} className="py-10 text-center text-xs font-semibold text-slate-400">Loading token history...</td></tr>
-                ) : filteredHistoryTickets.length === 0 ? (
-                  <tr><td colSpan={10} className="py-10 text-center text-xs text-slate-400">No token outcomes match this date and filter.</td></tr>
+                ) : shiftFilteredHistoryTickets.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="py-10 text-center text-xs text-slate-400">
+                      {historyShiftFilter !== 'all' && historyShiftCounts[historyShiftFilter] === 0
+                        ? `No ${historyShiftFilter === 'morning' ? 'Morning' : 'Evening'} tokens recorded for ${historyStartDate === historyEndDate ? 'this date' : 'this date range'}.`
+                        : 'No token outcomes match this date and filter.'}
+                    </td>
+                  </tr>
                 ) : visibleHistoryTickets.map((ticket) => {
                   const cleanNotes = (ticket.notes || '')
                     .replace(/\[\s*(UPI|CASH)\s*\]?/gi, '')
@@ -2161,7 +2375,7 @@ export default function ReceptionDeskPage() {
 
           <div className="flex flex-col gap-2 border-t border-slate-200 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-[11px] text-slate-500">
-              Showing {filteredHistoryTickets.length === 0 ? 0 : historyPage * HISTORY_PAGE_SIZE + 1}–{Math.min((historyPage + 1) * HISTORY_PAGE_SIZE, filteredHistoryTickets.length)} of {filteredHistoryTickets.length} visits
+              Showing {shiftFilteredHistoryTickets.length === 0 ? 0 : historyPage * HISTORY_PAGE_SIZE + 1}–{Math.min((historyPage + 1) * HISTORY_PAGE_SIZE, shiftFilteredHistoryTickets.length)} of {shiftFilteredHistoryTickets.length} tokens
             </p>
             <div className="flex items-center justify-end gap-2">
               <button
@@ -2291,18 +2505,36 @@ export default function ReceptionDeskPage() {
               <div>
                 <h3 className="text-lg font-black text-slate-900">Counter Walk-In Registration</h3>
                 <p className="text-xs text-slate-500">
-                  {isSoloClinicMode 
-                    ? `Assigning token for ${currentDoctor?.name}` 
-                    : 'Assigns immediate offline token'}
+                  {currentSlot
+                    ? `Assigning ${currentSlot.slot_name} Shift token for ${currentDoctor?.name || 'this doctor'}`
+                    : 'Select an OPD shift before creating a token.'}
                 </p>
               </div>
               <button 
-                onClick={() => setShowWalkinModal(false)}
+                onClick={() => {
+                  setShowWalkinModal(false);
+                  setWalkinErrorMsg('');
+                  setReturningPatientMatch(null);
+                  setReturningPatientLookupError('');
+                  setReturningPatientLookupLoading(false);
+                }}
                 className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {walkinErrorMsg && (
+              <div role="alert" className="mb-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{walkinErrorMsg}</span>
+              </div>
+            )}
+            {currentSlotHasEnded && (
+              <p role="status" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
+                The selected OPD shift has ended. Select an available shift to create a token.
+              </p>
+            )}
 
             <form onSubmit={handleAddWalkin} className="space-y-4">
               <div>
@@ -2327,45 +2559,96 @@ export default function ReceptionDeskPage() {
                   type="tel"
                   required
                   value={phoneNumber}
-                  onChange={(e) => setPhoneNumber(e.target.value)}
+                  inputMode="numeric"
+                  maxLength={10}
+                  onChange={(e) => {
+                    setPhoneNumber(sanitizeMobileNumberInput(e.target.value));
+                    setReturningPatientMatch(null);
+                    setReturningPatientLookupError('');
+                    setReturningPatientLookupLoading(false);
+                  }}
                   placeholder="10-digit mobile number"
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
                 />
+                {returningPatientLookupLoading && (
+                  <p role="status" className="mt-1 text-[11px] text-slate-500">
+                    Checking this clinic&apos;s records...
+                  </p>
+                )}
+                {returningPatientMatch && (
+                  <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-blue-100 bg-blue-50/70 px-3 py-2">
+                    <p className="min-w-0 flex-1 truncate text-xs text-blue-900">
+                      Found: <span className="font-semibold">{returningPatientMatch.patient_name}</span>
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPatientName(returningPatientMatch.patient_name);
+                        if (returningPatientMatch.patient_age !== null && returningPatientMatch.patient_age !== undefined) {
+                          setPatientAge(String(returningPatientMatch.patient_age));
+                        }
+                        const matchedGender = returningPatientMatch.patient_gender?.toLowerCase();
+                        if (matchedGender === 'male' || matchedGender === 'female' || matchedGender === 'other') {
+                          setPatientGender(matchedGender);
+                        }
+                        setReturningPatientMatch(null);
+                        setWalkinErrorMsg('');
+                      }}
+                      className="shrink-0 whitespace-nowrap text-[11px] font-semibold text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900"
+                    >
+                      Fill details -&gt;
+                    </button>
+                  </div>
+                )}
+                {returningPatientLookupError && (
+                  <p role="status" className="mt-1 text-[11px] font-medium text-amber-700">
+                    {returningPatientLookupError}
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                    Patient Age *
+                    Patient Age (Optional)
                   </label>
                   <input
                     type="number"
-                    required
                     min="0"
                     max="120"
+                    step="1"
                     value={patientAge}
                     onChange={(e) => setPatientAge(e.target.value)}
                     placeholder="Age"
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                    Gender *
-                  </label>
-                  <select
-                    required
-                    value={patientGender}
-                    onChange={(e) => setPatientGender(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2.5 text-sm text-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
-                  >
-                    <option value="">Select</option>
-                    <option value="female">Female</option>
-                    <option value="male">Male</option>
-                    <option value="other">Other</option>
-                    <option value="prefer-not-to-say">Prefer not to say</option>
-                  </select>
-                </div>
+                <fieldset>
+                  <legend className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-700">
+                    Gender (Optional)
+                  </legend>
+                  <div className="grid grid-cols-3 gap-1" role="group" aria-label="Optional patient gender">
+                    {([
+                      ['male', 'Male'],
+                      ['female', 'Female'],
+                      ['other', 'Other'],
+                    ] as const).map(([gender, label]) => (
+                      <button
+                        key={gender}
+                        type="button"
+                        aria-pressed={patientGender === gender}
+                        onClick={() => setPatientGender((current) => current === gender ? '' : gender)}
+                        className={`rounded-lg border px-1.5 py-2.5 text-[11px] font-bold transition-colors ${
+                          patientGender === gender
+                            ? 'border-blue-600 bg-blue-50 text-blue-700'
+                            : 'border-slate-300 bg-slate-50 text-slate-600 hover:bg-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </fieldset>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                     Payment Mode
@@ -2401,14 +2684,20 @@ export default function ReceptionDeskPage() {
               <div className="flex items-center justify-end gap-3 pt-3">
                 <button
                   type="button"
-                  onClick={() => setShowWalkinModal(false)}
+                  onClick={() => {
+                    setShowWalkinModal(false);
+                    setWalkinErrorMsg('');
+                    setReturningPatientMatch(null);
+                    setReturningPatientLookupError('');
+                    setReturningPatientLookupLoading(false);
+                  }}
                   className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={actionLoading}
+                  disabled={actionLoading || currentSlotHasEnded}
                   className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md disabled:opacity-50 cursor-pointer"
                 >
                   {actionLoading ? 'Assigning...' : 'Assign Token'}
@@ -3052,6 +3341,11 @@ export default function ReceptionDeskPage() {
                 <p className="mt-2 text-xs leading-5 text-slate-500">
                   This will immediately create a token for a walk-in patient without entering patient details.
                 </p>
+                  {currentSlotHasEnded && (
+                    <p role="status" className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
+                      The selected OPD shift has ended. Select an available shift to create a token.
+                    </p>
+                  )}
               </div>
             </div>
             <div className="mt-6 flex justify-center gap-3">
@@ -3069,7 +3363,7 @@ export default function ReceptionDeskPage() {
                   setShowQuickTokenModal(false);
                   void handleQuickWalkin();
                 }}
-                disabled={actionLoading}
+                disabled={actionLoading || currentSlotHasEnded}
                 className="cursor-pointer rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Yes, Generate Token
