@@ -11,6 +11,14 @@ import {
   sanitizeMobileNumberInput,
 } from '@/lib/mobile-number';
 import { isValidPassword, PASSWORD_PATTERN, PASSWORD_REQUIREMENT } from '@/lib/password-policy';
+import {
+  formatLegacyOpdTiming,
+  OPD_SESSION_SHIFTS,
+  OPD_SHIFTS,
+  OPD_TIME_OPTIONS,
+  type OpdSession,
+  type OpdSessionShift,
+} from '@/lib/opd-schedule';
 import IndianCityField from '@/app/components/IndianCityField';
 import PasswordInput from '@/app/components/PasswordInput';
 import { getCanonicalIndianCity } from '@/lib/indian-cities';
@@ -30,8 +38,9 @@ export default function RegisterClinicPage() {
   const [roomNumber, setRoomNumber] = useState('Room 1');
   const [orgType, setOrgType] = useState<'SOLO_CLINIC' | 'HOSPITAL'>('SOLO_CLINIC');
   const [consultationFee, setConsultationFee] = useState('500');
-  const [opdShift, setOpdShift] = useState('Morning');
-  const [opdTiming, setOpdTiming] = useState('10:00 AM - 01:30 PM');
+  const [opdSessions, setOpdSessions] = useState<OpdSession[]>([
+    { shift: 'Morning', start_time: '10:00', end_time: '13:30' },
+  ]);
   
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -124,6 +133,14 @@ export default function RegisterClinicPage() {
     const clinicMobile = sanitizeMobileNumberInput(phone);
     if (phone && !isValidIndianMobileNumber(clinicMobile)) {
       setErrorMsg(MOBILE_NUMBER_ERROR_MESSAGE);
+      return;
+    }
+    if (opdSessions.length === 0) {
+      setErrorMsg('Configure at least one OPD shift to register your clinic.');
+      return;
+    }
+    if (opdSessions.some((session) => session.start_time >= session.end_time)) {
+      setErrorMsg('Each OPD shift must end after it starts.');
       return;
     }
     setLoading(true);
@@ -237,6 +254,9 @@ export default function RegisterClinicPage() {
       const formattedDocName = doctorName.trim().startsWith('Dr.') 
         ? doctorName.trim() 
         : `Dr. ${doctorName.trim()}`;
+      const sortedOpdSessions = [...opdSessions].sort(
+        (first, second) => OPD_SHIFTS.indexOf(first.shift) - OPD_SHIFTS.indexOf(second.shift)
+      );
 
       const { data: docData, error: docError } = await supabase
         .from('doctors')
@@ -248,8 +268,9 @@ export default function RegisterClinicPage() {
             room_number: roomNumber.trim(),
             clinic_name: clinicName.trim(),
             consultation_fee: Number(consultationFee) || 500,
-            opd_shift: opdShift,
-            opd_timing: opdTiming.trim(),
+            opd_shift: sortedOpdSessions[0].shift,
+            opd_timing: formatLegacyOpdTiming(sortedOpdSessions),
+            opd_sessions: sortedOpdSessions,
           },
         ])
         .select()
@@ -473,7 +494,7 @@ export default function RegisterClinicPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase">
                     Fee (₹)
@@ -485,31 +506,84 @@ export default function RegisterClinicPage() {
                     className="mt-1 w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-sm text-slate-900 focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase">
-                    Shift
-                  </label>
-                  <select
-                    value={opdShift}
-                    onChange={(e) => setOpdShift(e.target.value)}
-                    className="mt-1 w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-800"
-                  >
-                    <option value="Morning">Morning</option>
-                    <option value="Evening">Evening</option>
-                    <option value="All Day">All Day</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase">
-                    Timing Slot
-                  </label>
-                  <input
-                    type="text"
-                    value={opdTiming}
-                    onChange={(e) => setOpdTiming(e.target.value)}
-                    className="mt-1 w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold text-slate-900"
-                  />
-                </div>
+                <section className="rounded-xl border border-slate-200 bg-slate-50 p-4 sm:col-span-2">
+                  <div className="mb-3">
+                    <h4 className="text-xs font-black uppercase tracking-wider text-slate-700">OPD Schedule</h4>
+                    <p className="mt-1 text-[11px] text-slate-500">Add Morning, Evening, or both shifts.</p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {OPD_SESSION_SHIFTS.map((shift) => {
+                      const isAdded = opdSessions.some((session) => session.shift === shift);
+                      return (
+                        <button
+                          key={shift}
+                          type="button"
+                          disabled={isAdded}
+                          onClick={() => {
+                            const defaultTimes: Record<OpdSessionShift, [string, string]> = {
+                              Morning: ['10:00', '13:30'],
+                              Evening: ['17:00', '20:30'],
+                            };
+                            const [start_time, end_time] = defaultTimes[shift];
+                            setOpdSessions((sessions) => [...sessions, { shift, start_time, end_time }]
+                              .sort((first, second) => OPD_SHIFTS.indexOf(first.shift) - OPD_SHIFTS.indexOf(second.shift)));
+                            setErrorMsg('');
+                          }}
+                          className="rounded-lg border border-blue-200 bg-white px-3 py-2 text-[11px] font-bold text-blue-700 shadow-sm transition hover:border-blue-300 hover:bg-blue-50 disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
+                        >
+                          {isAdded ? `${shift} added` : `+ Add ${shift}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-3 space-y-3">
+                    {opdSessions.map((session, index) => (
+                      <div key={session.shift} className="rounded-lg border border-slate-200 bg-white p-3">
+                        <div className="mb-2 flex items-center justify-between">
+                          <h5 className="text-xs font-bold text-slate-800">{session.shift} Shift</h5>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpdSessions((sessions) => sessions.filter((item) => item.shift !== session.shift));
+                              setErrorMsg('');
+                            }}
+                            aria-label={`Remove ${session.shift} shift`}
+                            className="text-[11px] font-semibold text-rose-600 hover:text-rose-700"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                          {([
+                            ['start_time', 'Start time'],
+                            ['end_time', 'End time'],
+                          ] as const).map(([field, label]) => (
+                            <label key={field} className="text-[11px] font-semibold text-slate-600">
+                              {label}
+                              <select
+                                required
+                                value={session[field]}
+                                onChange={(event) => {
+                                  setOpdSessions((sessions) => sessions.map((item, itemIndex) =>
+                                    itemIndex === index
+                                      ? { ...item, [field]: event.target.value }
+                                      : item
+                                  ));
+                                  setErrorMsg('');
+                                }}
+                                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-semibold text-slate-900 focus:border-blue-400 focus:bg-white"
+                              >
+                                {OPD_TIME_OPTIONS.map(({ value, label: timeLabel }) => (
+                                  <option key={value} value={value}>{timeLabel}</option>
+                                ))}
+                              </select>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
               </div>
             </div>
 
