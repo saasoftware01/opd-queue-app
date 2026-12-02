@@ -3328,7 +3328,8 @@ function DoctorBookingDirectoryContent() {
               onChange={setSearchQuery}
               placeholder="Search doctors, clinics, or cities..."
               showNoMatches={false}
-              className="w-full min-w-0 rounded-2xl border border-slate-700/80 bg-slate-900/90 py-3.5 pl-12 pr-4 text-sm text-white placeholder-slate-400 shadow-inner transition-all focus:border-transparent focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+              clearable
+              className="w-full min-w-0 rounded-2xl border border-slate-700/80 bg-slate-900/90 py-3.5 pl-12 pr-12 text-sm text-white placeholder-slate-400 shadow-inner transition-all focus:border-transparent focus:outline-hidden focus:ring-2 focus:ring-blue-500"
             />
           </div>
           )}
