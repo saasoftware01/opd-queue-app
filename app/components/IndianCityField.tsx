@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
+import { X } from 'lucide-react';
 import { INDIAN_CITIES } from '@/lib/indian-cities';
 
 interface IndianCityFieldProps {
@@ -11,6 +12,7 @@ interface IndianCityFieldProps {
   required?: boolean;
   placeholder?: string;
   showNoMatches?: boolean;
+  clearable?: boolean;
 }
 
 export default function IndianCityField({
@@ -21,9 +23,11 @@ export default function IndianCityField({
   required = true,
   placeholder = 'Type a city or town name',
   showNoMatches = true,
+  clearable = false,
 }: IndianCityFieldProps) {
   const [activeIndex, setActiveIndex] = useState(-1);
   const [isFocused, setIsFocused] = useState(false);
+  const [selectedCity, setSelectedCity] = useState<string | null>(null);
   const listId = `${id}-indian-cities`;
   const normalizedQuery = value.trim().toLocaleLowerCase('en-IN');
   const suggestions = useMemo(() => {
@@ -40,8 +44,10 @@ export default function IndianCityField({
 
   const chooseCity = (city: string) => {
     onChange(city);
+    setSelectedCity(city);
     setActiveIndex(-1);
   };
+  const showSuggestions = isFocused && Boolean(normalizedQuery) && selectedCity !== value;
 
   return (
     <div className="relative">
@@ -53,21 +59,24 @@ export default function IndianCityField({
         value={value}
         role="combobox"
         aria-autocomplete="list"
-        aria-expanded={isFocused && Boolean(normalizedQuery)}
+        aria-expanded={showSuggestions}
         aria-controls={listId}
         aria-activedescendant={activeIndex >= 0 ? `${listId}-option-${activeIndex}` : undefined}
         onFocus={() => setIsFocused(true)}
         onBlur={() => setIsFocused(false)}
         onChange={(event) => {
           onChange(event.target.value);
+          setSelectedCity(null);
           setActiveIndex(-1);
         }}
         onKeyDown={(event) => {
           if (event.key === 'ArrowDown' && suggestions.length > 0) {
             event.preventDefault();
+            setSelectedCity(null);
             setActiveIndex((index) => (index + 1) % suggestions.length);
           } else if (event.key === 'ArrowUp' && suggestions.length > 0) {
             event.preventDefault();
+            setSelectedCity(null);
             setActiveIndex((index) => (index <= 0 ? suggestions.length - 1 : index - 1));
           } else if (event.key === 'Enter' && activeIndex >= 0 && suggestions[activeIndex]) {
             event.preventDefault();
@@ -80,7 +89,23 @@ export default function IndianCityField({
         placeholder={placeholder}
         className={className}
       />
-      {isFocused && normalizedQuery && (suggestions.length > 0 || showNoMatches) && (
+      {clearable && value && (
+        <button
+          type="button"
+          aria-label="Clear city search"
+          title="Clear city search"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            onChange('');
+            setSelectedCity(null);
+            setActiveIndex(-1);
+          }}
+          className="absolute inset-y-0 right-2 z-10 flex items-center justify-center rounded-full p-1 text-slate-400 transition hover:bg-slate-700/70 hover:text-white focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-400"
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
+      )}
+      {showSuggestions && (suggestions.length > 0 || showNoMatches) && (
         <ul
           id={listId}
           role="listbox"
