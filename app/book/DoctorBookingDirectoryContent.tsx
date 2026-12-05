@@ -12,8 +12,10 @@ import { getCanonicalIndianCity, matchesIndianCity } from '@/lib/indian-cities';
 import {
   formatCompactOpdSessions,
   formatDoctorSlotTiming,
+  formatOpdTime,
   formatOpdSessions,
   getOpdSessions,
+  getDoctorSlotPhase,
   isPatientCancellationClosed,
   isDoctorSlotPastEnd,
   OpdSession,
@@ -62,10 +64,56 @@ import {
   UserRound,
   MapPin,
   CalendarDays,
+  ArrowUp,
 } from 'lucide-react';
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ScrollReveal({
+  children,
+  className = '',
+}: {
+  children: React.ReactNode;
+  className?: string;
+}) {
+  const elementRef = useRef<HTMLDivElement>(null);
+  const [isVisible, setIsVisible] = useState(false);
+
+  useEffect(() => {
+    const element = elementRef.current;
+    if (!element) return;
+
+    if (
+      !('IntersectionObserver' in window)
+      || window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      element.classList.add('scroll-reveal-visible');
+      return;
+    }
+
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setIsVisible(true);
+        observer.unobserve(element);
+      }
+    }, { rootMargin: '0px 0px -24px 0px', threshold: 0.1 });
+
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div
+      ref={elementRef}
+      className={`scroll-reveal transition-all duration-300 ease-out motion-reduce:transition-none motion-reduce:translate-y-0 motion-reduce:opacity-100 ${
+        isVisible ? 'scroll-reveal-visible translate-y-0 opacity-100' : 'translate-y-3 opacity-0'
+      } ${className}`}
+    >
+      {children}
+    </div>
+  );
 }
 
 interface ClinicDirectoryRecord {
@@ -121,6 +169,12 @@ interface TrackedDoctorStatus {
   broadcast_message?: string | null;
 }
 
+function formatDoctorRating(rating: number): string {
+  const clampedRating = Math.max(0, Math.min(5, rating));
+  const roundedRating = Number(clampedRating.toFixed(1));
+  return roundedRating === 5 ? '5' : roundedRating.toFixed(1);
+}
+
 interface DoctorDirectoryItem {
   id: string;
   name: string;
@@ -162,6 +216,7 @@ interface ConfirmedTicket {
   status: string;
   created_at?: string;
   doctor_id?: string;
+  slot_id?: string;
   rating?: number | null;
   rating_comment?: string | null;
 }
@@ -526,6 +581,10 @@ function DoctorBookingDirectoryContent() {
   const scheduleSnapshotRef = useRef<Map<string, string> | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [currentTime, setCurrentTime] = useState(() => new Date());
+  const bookingMotionRootRef = useRef<HTMLDivElement>(null);
+  const headerActionsRef = useRef<HTMLDivElement>(null);
+  const searchRegionRef = useRef<HTMLDivElement>(null);
+  const scrollTopButtonRef = useRef<HTMLButtonElement>(null);
   const [scheduleTooltip, setScheduleTooltip] = useState<{
     id: string;
     text: string;
@@ -533,6 +592,45 @@ function DoctorBookingDirectoryContent() {
     top: number;
     above: boolean;
   } | null>(null);
+
+  useEffect(() => {
+    const applyScrolledState = (scrolled: boolean) => {
+      bookingMotionRootRef.current?.setAttribute('data-scrolled', String(scrolled));
+
+      for (const region of [headerActionsRef.current, searchRegionRef.current]) {
+        if (!region) continue;
+        region.inert = scrolled;
+        region.setAttribute('aria-hidden', String(scrolled));
+      }
+
+      if (scrollTopButtonRef.current) {
+        scrollTopButtonRef.current.tabIndex = scrolled ? 0 : -1;
+        scrollTopButtonRef.current.setAttribute('aria-hidden', String(!scrolled));
+      }
+    };
+
+    let lastScrolled = window.scrollY > 40;
+    let animationFrameId: number | null = null;
+    applyScrolledState(lastScrolled);
+
+    const handleScroll = () => {
+      if (animationFrameId !== null || (window.scrollY > 40) === lastScrolled) return;
+
+      animationFrameId = window.requestAnimationFrame(() => {
+        animationFrameId = null;
+        const nextScrolled = window.scrollY > 40;
+        if (nextScrolled === lastScrolled) return;
+        lastScrolled = nextScrolled;
+        applyScrolledState(nextScrolled);
+      });
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (animationFrameId !== null) window.cancelAnimationFrame(animationFrameId);
+    };
+  }, []);
   
   // Selected doctor for booking modal
   const [selectedDoctor, setSelectedDoctor] = useState<DoctorDirectoryItem | null>(null);
@@ -2071,6 +2169,7 @@ function DoctorBookingDirectoryContent() {
 
   // 2. Realtime Live Queue Tracker for the confirmed ticket
   const confirmedTicketId = confirmedTicket?.id;
+  const confirmedTicketSlotId = confirmedTicket?.slot_id;
   const trackedDoctorId = confirmedTicket?.doctor_id;
 
   useEffect(() => {
@@ -2227,6 +2326,54 @@ function DoctorBookingDirectoryContent() {
       patientSupabase.removeChannel(channel);
     };
   }, [confirmedTicketId, sharedTrackingCredential]);
+
+  useEffect(() => {
+    if (!confirmedTicketId || !confirmedTicketSlotId || sharedTrackingCredential) return;
+
+    let isActive = true;
+    const refreshSlotTiming = async () => {
+      try {
+        const { data: slot, error } = await patientSupabase
+          .from('doctor_slots')
+          .select('slot_name, start_time, end_time')
+          .eq('id', confirmedTicketSlotId)
+          .maybeSingle();
+
+        if (error) throw error;
+        if (!slot) {
+          console.error('Patient token shift timing lookup returned no slot.');
+          return;
+        }
+        if (!isActive) return;
+
+        setConfirmedTicket((previous) => previous?.id === confirmedTicketId
+          ? {
+            ...previous,
+            slot_name: slot.slot_name,
+            slot_start_time: slot.start_time,
+            slot_end_time: slot.end_time,
+          }
+          : previous);
+      } catch (error: unknown) {
+        console.error('Patient token shift timing sync failed:', error);
+      }
+    };
+
+    const refreshInterval = window.setInterval(() => {
+      void refreshSlotTiming();
+    }, 30_000);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refreshSlotTiming();
+    };
+
+    void refreshSlotTiming();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      isActive = false;
+      window.clearInterval(refreshInterval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [confirmedTicketId, confirmedTicketSlotId, sharedTrackingCredential]);
 
   // 3. Filter doctors by Search Query or Clinic Parameter
   const filteredDoctors = useMemo(() => {
@@ -2448,7 +2595,9 @@ function DoctorBookingDirectoryContent() {
         slot_start_time: selectedSlot.start_time,
         slot_end_time: selectedSlot.end_time,
         doctor_id: selectedDoctor.id,
+        slot_id: selectedSlot.id,
       });
+      setActiveTab('TRACKER');
       setIsSharedTicketViewer(false);
       setSharedTrackingCredential(null);
       setCopyTrackingLinkMessage('');
@@ -2563,6 +2712,7 @@ function DoctorBookingDirectoryContent() {
         return {
           id: ticket.id,
           patient_user_id: ticket.patient_user_id,
+          slot_id: ticket.slot_id || undefined,
           token_number: ticket.token_number,
           token_code: ticket.token_code,
           booking_date: ticket.booking_date,
@@ -2679,6 +2829,7 @@ function DoctorBookingDirectoryContent() {
                 status,
                 created_at: ownedTicket.created_at,
                 doctor_id: ownedTicket.doctor_id || undefined,
+                slot_id: ownedTicket.slot_id || undefined,
                 rating: ownedTicket.rating,
               });
               return;
@@ -2767,6 +2918,7 @@ function DoctorBookingDirectoryContent() {
             status,
             created_at: ticket.created_at,
             doctor_id: ticket.doctor_id || undefined,
+            slot_id: ticket.slot_id || undefined,
             rating: ticket.rating,
           });
         }
@@ -3026,9 +3178,36 @@ function DoctorBookingDirectoryContent() {
       currentTime
     )
   );
+  const confirmedTicketSlotPhase = confirmedTicket
+    ? getDoctorSlotPhase({
+      start_time: confirmedTicket.slot_start_time,
+      end_time: confirmedTicket.slot_end_time,
+    }, confirmedTicket.booking_date, currentTime)
+    : null;
+  const confirmedTicketWaitingBeforeShift = confirmedTicket?.status === 'waiting'
+    && confirmedTicketSlotPhase === 'before';
+  const confirmedTicketWaitingAfterShift = confirmedTicket?.status === 'waiting'
+    && confirmedTicketSlotPhase === 'completed';
+  const confirmedTicketIsNextInLine = confirmedTicket?.status === 'waiting'
+    && patientsAhead === 0
+    && (confirmedTicketSlotPhase === 'active' || confirmedTicketSlotPhase === null);
+  const confirmedTicketShiftName = confirmedTicket?.slot_name.trim() ?? '';
+  const confirmedTicketShiftLabel = confirmedTicketShiftName
+    ? confirmedTicketShiftName.toLowerCase().endsWith(' shift')
+      ? confirmedTicketShiftName
+      : `${confirmedTicketShiftName} Shift`
+    : '';
+  const nowServingTokenLabel = nowServingToken?.trim();
+  const handleBookNewToken = useCallback(() => {
+    setActiveTab('DIRECTORY');
+    setConfirmedTicket(null);
+  }, []);
+  const handleScrollToTop = useCallback(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 pb-16">
+    <div ref={bookingMotionRootRef} data-scrolled="false" className="booking-motion-root min-h-screen scroll-smooth bg-slate-50 pb-16 text-slate-900">
       {scheduleUpdateToast && (
         <div
           className="fixed right-4 top-4 z-50 flex max-w-sm items-center gap-2 rounded-xl border border-emerald-200 bg-white px-4 py-3 text-sm font-semibold text-emerald-800 shadow-lg"
@@ -3067,27 +3246,29 @@ function DoctorBookingDirectoryContent() {
       )}
 
       {/* Header Banner */}
-      <header className="sticky top-0 z-30 bg-slate-950 text-white border-b border-slate-800">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-5 lg:py-8">
-          <div className="flex flex-col gap-3 sm:gap-4 lg:gap-5">
-            <div className="flex w-full flex-wrap items-center justify-between gap-3 sm:flex-nowrap sm:gap-4">
+      <header className="booking-sticky-header sticky top-0 z-30 border-b border-slate-800 bg-slate-950 text-white shadow-sm backdrop-blur-md">
+        <div className="booking-header-content mx-auto max-w-5xl px-4 py-4 sm:px-6 sm:py-5 lg:py-8">
+          <div className="booking-header-layout flex flex-col gap-3 sm:gap-4 lg:gap-5">
+            <div className="booking-header-row flex w-full flex-wrap items-center justify-between gap-3 sm:flex-nowrap sm:gap-4">
             <div className="flex w-full min-w-0 items-center gap-2.5 sm:w-auto sm:gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-lg shadow-blue-500/25 sm:h-11 sm:w-11">
-                <Stethoscope className="w-6 h-6" />
+              <div className="booking-header-logo flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-lg shadow-blue-500/25 sm:h-11 sm:w-11">
+                <Stethoscope className="booking-header-icon h-6 w-6" />
               </div>
               <div className="min-w-0">
-                <h1 className="truncate text-base font-black tracking-tight sm:text-xl">MediQueue Patient Portal</h1>
-                <p className="truncate text-[10px] text-slate-400 sm:text-xs">Quick token booking & real-time queue tracker</p>
+                <h1 className="booking-header-title truncate text-base font-black tracking-tight sm:text-xl">MediQueue Patient Portal</h1>
+                <p className="booking-header-subtitle truncate text-[10px] text-slate-400 sm:text-xs">Quick token booking & real-time queue tracker</p>
               </div>
             </div>
 
-            <div className="ml-auto flex w-full items-center gap-2 sm:w-auto sm:shrink-0">
+            <div
+              ref={headerActionsRef}
+              aria-hidden={false}
+              inert={false}
+              className="booking-header-actions ml-auto flex w-full items-center gap-2 sm:w-auto sm:shrink-0"
+            >
               <button
                 type="button"
-                onClick={() => {
-                  setActiveTab('DIRECTORY');
-                  setConfirmedTicket(null);
-                }}
+                onClick={handleBookNewToken}
                 className="min-h-10 min-w-0 basis-[calc(50%-0.25rem)] shrink-0 grow-0 whitespace-nowrap rounded-xl border border-transparent bg-blue-600 px-3 py-2 text-xs font-bold text-white shadow-lg shadow-blue-900/20 transition-all hover:bg-blue-500 hover:shadow-blue-900/30 cursor-pointer sm:min-h-11 sm:basis-auto sm:border-0 sm:px-4 sm:py-2.5 sm:flex-none"
               >
                 Book New Token
@@ -3314,7 +3495,12 @@ function DoctorBookingDirectoryContent() {
 
           {/* Search Box */}
           {activeTab === 'DIRECTORY' && (
-          <div className="relative mt-5 w-full max-w-3xl sm:mt-6 lg:mt-8">
+          <div
+            ref={searchRegionRef}
+            aria-hidden={false}
+            inert={false}
+            className="booking-header-search relative w-full max-w-3xl"
+          >
             <div className="absolute inset-y-0 left-0 z-10 flex items-center pl-4 text-slate-400">
               <Search className="h-5 w-5" />
             </div>
@@ -3329,12 +3515,25 @@ function DoctorBookingDirectoryContent() {
               placeholder="Search doctors, clinics, or cities..."
               showNoMatches={false}
               clearable
-              className="w-full min-w-0 rounded-2xl border border-slate-700/80 bg-slate-900/90 py-3.5 pl-12 pr-12 text-sm text-white placeholder-slate-400 shadow-inner transition-all focus:border-transparent focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+              className="w-full min-w-0 rounded-2xl border border-slate-700/80 bg-slate-900/90 py-3.5 pl-12 pr-12 text-sm text-white shadow-inner transition-all placeholder-slate-400 focus:border-transparent focus:outline-hidden focus:ring-2 focus:ring-blue-500"
             />
           </div>
           )}
         </div>
       </header>
+
+      <button
+        ref={scrollTopButtonRef}
+        type="button"
+        data-tactile
+        aria-label="Scroll to top"
+        aria-hidden="true"
+        tabIndex={-1}
+        onClick={handleScrollToTop}
+        className="booking-scroll-top booking-fab fixed bottom-5 right-4 z-[45] inline-flex h-12 w-12 items-center justify-center rounded-full bg-blue-600 p-0 text-white shadow-xl shadow-blue-950/25"
+      >
+        <ArrowUp className="h-5 w-5" aria-hidden="true" />
+      </button>
 
       {/* Main Container */}
       <main className="max-w-5xl mx-auto px-4 sm:px-6 mt-8 sm:mt-10">
@@ -3355,7 +3554,9 @@ function DoctorBookingDirectoryContent() {
                 ? 'bg-emerald-600'
                 : confirmedTicket.status === 'in-consultation'
                 ? 'bg-blue-600 animate-pulse'
-                : patientsAhead === 0 && confirmedTicket.status === 'waiting'
+                : confirmedTicketWaitingAfterShift
+                ? 'bg-slate-600'
+                : confirmedTicketIsNextInLine
                 ? 'bg-indigo-600'
                 : 'bg-slate-900'
             }`}>
@@ -3373,7 +3574,13 @@ function DoctorBookingDirectoryContent() {
                   ? 'Consultation Completed'
                   : confirmedTicket.status === 'in-consultation'
                   ? '🔔 It’s Your Turn! Please Enter Cabin'
-                  : patientsAhead === 0 && confirmedTicket.status === 'waiting'
+                  : confirmedTicketWaitingBeforeShift
+                  ? confirmedTicketShiftLabel
+                    ? `Queued for ${confirmedTicketShiftLabel}`
+                    : 'Token Confirmed'
+                  : confirmedTicketWaitingAfterShift
+                  ? 'Shift completed'
+                  : confirmedTicketIsNextInLine
                   ? 'You Are Next in Line!'
                   : 'Token Confirmed & Queued'}
               </h2>
@@ -3388,6 +3595,10 @@ function DoctorBookingDirectoryContent() {
                   ? 'Thank you for visiting! Wishing you a speedy recovery.'
                   : confirmedTicket.status === 'in-consultation'
                   ? `Proceed inside ${confirmedTicket.room_number}`
+                  : confirmedTicketWaitingBeforeShift
+                  ? `The ${confirmedTicketShiftLabel.toLowerCase() || 'scheduled shift'} has not started yet.`
+                  : confirmedTicketWaitingAfterShift
+                  ? 'The scheduled shift has ended.'
                   : 'Live updates active · Keep this screen open'}
               </p>
               {isSharedTicketViewer && (
@@ -3489,7 +3700,7 @@ function DoctorBookingDirectoryContent() {
                       Now In Cabin
                     </span>
                     <span className="text-2xl font-black text-slate-900 font-mono">
-                      {nowServingToken || '—'}
+                      {nowServingTokenLabel && nowServingTokenLabel !== '-' ? nowServingTokenLabel : '—'}
                     </span>
                   </div>
 
@@ -3506,6 +3717,10 @@ function DoctorBookingDirectoryContent() {
                     <span className="text-xs font-semibold text-slate-600">
                       {confirmedTicket.status === 'in-consultation' ? (
                         <span className="text-blue-700 font-bold">Doctor is consulting you now.</span>
+                      ) : confirmedTicketWaitingBeforeShift ? (
+                        <>Shift starts at <strong className="text-slate-900">{formatOpdTime(confirmedTicket.slot_start_time.slice(0, 5))}</strong></>
+                      ) : confirmedTicketWaitingAfterShift ? (
+                        <strong className="text-slate-900">Shift completed</strong>
                       ) : (
                         <>Est. Wait Time: <strong className="text-slate-900">~{patientsAhead * 10} minutes</strong></>
                       )}
@@ -3676,7 +3891,7 @@ function DoctorBookingDirectoryContent() {
 
         {showPatientFeedbackModal && confirmedTicket && (
           <div
-            className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-4"
+            className="booking-modal-backdrop fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-4"
             onMouseDown={(event) => {
               if (event.target === event.currentTarget) dismissPatientFeedback();
             }}
@@ -3689,7 +3904,7 @@ function DoctorBookingDirectoryContent() {
               onKeyDown={(event) => {
                 if (event.key === 'Escape' && !ratingSaving) dismissPatientFeedback();
               }}
-              className="relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-8"
+              className="booking-bottom-sheet relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-8"
             >
               <button
                 type="button"
@@ -3924,11 +4139,10 @@ function DoctorBookingDirectoryContent() {
         {/* VIEW 3: DOCTOR DIRECTORY LIST */}
         {activeTab === 'DIRECTORY' && !confirmedTicket && (
           <div>
-            <div className="mb-4 flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+            <div className="mb-4">
               <h2 className="text-sm font-black text-slate-500 uppercase tracking-wider">
                 Available Doctors ({filteredDoctors.length})
               </h2>
-              <span className="text-[11px] text-slate-400 sm:text-xs">Live OPD Queue Enabled</span>
             </div>
 
             {queueRefreshFailed && (
@@ -3953,20 +4167,21 @@ function DoctorBookingDirectoryContent() {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {filteredDoctors.map((doc) => (
-                  <div
-                    key={doc.id}
-                    tabIndex={0}
-                    aria-label={`View details for ${doc.name}`}
-                    onClick={() => setDetailsDoctor(doc)}
-                    onKeyDown={(event) => {
-                      if (event.target !== event.currentTarget) return;
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        setDetailsDoctor(doc);
-                      }
-                    }}
-                    className="group relative h-full cursor-pointer overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-                  >
+                  <ScrollReveal key={doc.id} className="h-full">
+                    <div
+                      data-tactile
+                      tabIndex={0}
+                      aria-label={`View details for ${doc.name}`}
+                      onClick={() => setDetailsDoctor(doc)}
+                      onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          setDetailsDoctor(doc);
+                        }
+                      }}
+                      className="group relative h-full cursor-pointer overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                    >
                     <div className="flex h-full flex-col justify-between p-5">
                     <div>
                       {/* Top badges */}
@@ -4030,7 +4245,7 @@ function DoctorBookingDirectoryContent() {
                           {isDoctorOpdActive(doc, currentTime) ? 'ACTIVE' : 'IDLE'}
                         </span>
                       </div>
-                      <div className="mt-2 flex min-h-5 items-center gap-1.5 pl-[3.125rem]" aria-label={`Doctor rating ${doc.rating.toFixed(1)} out of 5`}>
+                      <div className="mt-2 flex min-h-5 items-center gap-1.5 pl-[3.125rem]" aria-label={`Doctor rating ${formatDoctorRating(doc.rating)} out of 5`}>
                         <div className="flex items-center text-amber-400">
                           {[1, 2, 3, 4, 5].map((star) => (
                             <Star
@@ -4039,11 +4254,11 @@ function DoctorBookingDirectoryContent() {
                             />
                           ))}
                         </div>
-                        <span className="text-[11px] font-bold text-slate-600">{doc.rating.toFixed(1)}/5</span>
+                        <span className="text-[11px] font-bold text-slate-600">{formatDoctorRating(doc.rating)}/5</span>
                       </div>
 
                       <div
-                        className="mt-3 flex min-w-0 items-center gap-2"
+                        className="mt-3 flex min-w-0 snap-x snap-mandatory items-center gap-2 overflow-x-auto scroll-smooth no-scrollbar"
                         title={doc.opd_sessions.length > 0 ? formatOpdSessions(doc.opd_sessions) : `${doc.opd_timing} (${doc.opd_shift})`}
                       >
                         {doc.opd_sessions.length > 0
@@ -4053,7 +4268,7 @@ function DoctorBookingDirectoryContent() {
                                 type="button"
                                 data-schedule-tooltip-trigger
                                 key={`${session.shift}-${session.start_time}-${session.end_time}-${index}`}
-                                className="flex min-h-10 min-w-0 flex-1 items-center gap-1 overflow-hidden rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-2 py-2 text-left text-[10px] font-semibold text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                                className="flex min-h-10 min-w-[calc(50%-0.25rem)] shrink-0 snap-start items-center gap-1 overflow-hidden rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-2 py-2 text-left text-[10px] font-semibold text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
                                 title={formatOpdSessions([session])}
                                 aria-label={`${formatCompactOpdSessions([session])}. Tap to see full schedule.`}
                                 aria-describedby={scheduleTooltip?.id === `schedule-tooltip-${doc.id}-${index}` ? scheduleTooltip.id : undefined}
@@ -4073,7 +4288,7 @@ function DoctorBookingDirectoryContent() {
                             <button
                               type="button"
                               data-schedule-tooltip-trigger
-                              className="flex min-h-10 min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-2 text-left text-[11px] font-semibold text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                              className="flex min-h-10 min-w-full shrink-0 snap-start items-center gap-2 overflow-hidden rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-2 text-left text-[11px] font-semibold text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
                               title={`${doc.opd_timing} (${doc.opd_shift})`}
                               aria-label={`${doc.opd_timing} (${doc.opd_shift}). Tap to see full schedule.`}
                               aria-describedby={scheduleTooltip?.id === `schedule-tooltip-${doc.id}-legacy` ? scheduleTooltip.id : undefined}
@@ -4123,6 +4338,7 @@ function DoctorBookingDirectoryContent() {
 
                   </div>
                   </div>
+                  </ScrollReveal>
                 ))}
               </div>
             )}
@@ -4132,7 +4348,7 @@ function DoctorBookingDirectoryContent() {
 
       {detailsDoctor && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3 backdrop-blur-md animate-in fade-in duration-200 sm:p-5"
+          className="booking-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3 backdrop-blur-md animate-in fade-in duration-200 sm:p-5"
           onClick={() => setDetailsDoctor(null)}
           onKeyDown={(event) => {
             if (event.key === 'Escape') setDetailsDoctor(null);
@@ -4143,7 +4359,7 @@ function DoctorBookingDirectoryContent() {
             aria-modal="true"
             aria-labelledby="doctor-details-title"
             onClick={(event) => event.stopPropagation()}
-            className="flex max-h-[min(48rem,92dvh)] w-full max-w-3xl flex-col overflow-hidden rounded-[1.75rem] border border-white/60 bg-white shadow-2xl shadow-slate-950/30"
+            className="booking-bottom-sheet flex max-h-[min(48rem,92dvh)] w-full max-w-3xl flex-col overflow-hidden rounded-[1.75rem] border border-white/60 bg-white shadow-2xl shadow-slate-950/30"
           >
             <div className="relative shrink-0 overflow-hidden bg-gradient-to-br from-slate-950 via-blue-950 to-indigo-900 px-5 pb-5 pt-6 text-white sm:px-8 sm:pb-6">
               <div aria-hidden="true" className="pointer-events-none absolute -right-12 -top-20 h-56 w-56 rounded-full bg-blue-400/15 blur-3xl" />
@@ -4200,7 +4416,7 @@ function DoctorBookingDirectoryContent() {
                 </span>
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/20 bg-amber-300/10 px-3 py-1.5 text-[11px] font-bold text-amber-100">
                   <Star className="h-3.5 w-3.5 fill-current" />
-                  {detailsDoctor.rating.toFixed(1)} <span className="font-medium text-amber-100/70">/ 5 rating</span>
+                  {formatDoctorRating(detailsDoctor.rating)} <span className="font-medium text-amber-100/70">/ 5 rating</span>
                 </span>
               </div>
             </div>
@@ -4250,10 +4466,12 @@ function DoctorBookingDirectoryContent() {
                   </div>
                   <div className="space-y-2">
                     {detailsDoctor.opd_sessions.length > 0 ? detailsDoctor.opd_sessions.map((session, index) => (
-                      <div key={`${session.shift}-${session.start_time}-${session.end_time}-${index}`} className="flex items-center justify-between gap-3 rounded-xl bg-blue-50/70 px-3 py-2.5">
-                        <span className="text-xs font-bold text-blue-800">{session.shift}</span>
-                        <span className="text-right text-xs font-semibold text-slate-700">{formatCompactOpdSessions([session])}</span>
-                      </div>
+                      <ScrollReveal key={`${session.shift}-${session.start_time}-${session.end_time}-${index}`}>
+                        <div className="flex items-center justify-between gap-3 rounded-xl bg-blue-50/70 px-3 py-2.5">
+                          <span className="text-xs font-bold text-blue-800">{session.shift}</span>
+                          <span className="text-right text-xs font-semibold text-slate-700">{formatCompactOpdSessions([session])}</span>
+                        </div>
+                      </ScrollReveal>
                     )) : (
                       <p className="rounded-xl bg-blue-50/70 px-3 py-2.5 text-xs font-semibold text-slate-700">
                         {[detailsDoctor.opd_timing, detailsDoctor.opd_shift].filter(Boolean).join(' · ') || 'Schedule not available'}
@@ -4347,8 +4565,8 @@ function DoctorBookingDirectoryContent() {
       )}
 
       {showHistory && currentUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-          <div className="flex max-h-[min(42rem,90vh)] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+        <div className="booking-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <div className="booking-bottom-sheet flex max-h-[min(42rem,90vh)] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
             <div className="flex items-start justify-between border-b border-slate-100 bg-slate-50/80 px-5 py-4 sm:px-6">
               <div>
                 <span className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-blue-600">Patient profile</span>
@@ -4424,8 +4642,13 @@ function DoctorBookingDirectoryContent() {
 
       {/* QUICK BOOKING MODAL */}
       {selectedDoctor && currentUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-          <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl border border-slate-200">
+        <div className="booking-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Quick OPD booking"
+            className="booking-bottom-sheet max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-8"
+          >
             
             <div className="flex items-start justify-between pb-4 border-b border-slate-100 mb-5">
               <div>
@@ -4449,7 +4672,7 @@ function DoctorBookingDirectoryContent() {
             )}
 
             <form onSubmit={handleBooking} className="space-y-4">
-              <div className="grid grid-cols-2 gap-3">
+              <ScrollReveal className="grid grid-cols-2 gap-3">
                 <div>
                   <p className="mb-1 text-xs font-bold uppercase tracking-wider text-slate-700">
                     Booking Date
@@ -4486,7 +4709,7 @@ function DoctorBookingDirectoryContent() {
                     })}
                   </select>
                 </div>
-              </div>
+              </ScrollReveal>
               {selectedDoctor.slots.length === 0 && (
                 <p className="text-xs font-semibold text-amber-700">
                   No OPD slots are configured for this doctor yet.
@@ -4617,12 +4840,12 @@ function DoctorBookingDirectoryContent() {
       )}
 
       {showAuthModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+        <div className="booking-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="patient-auth-title"
-            className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl border border-slate-200"
+            className="booking-bottom-sheet max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-8"
           >
             <div className="flex items-center justify-between mb-6 pb-3 border-b border-slate-100">
               <div>
@@ -5045,12 +5268,12 @@ function DoctorBookingDirectoryContent() {
       )}
 
       {showCancelBookingModal && (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+        <div className="booking-modal-backdrop fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="cancel-booking-confirmation-title"
-            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+            className="booking-bottom-sheet w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
           >
             <div className="flex flex-col items-center text-center">
               <div className={`flex h-10 w-10 items-center justify-center rounded-xl ${
@@ -5111,12 +5334,12 @@ function DoctorBookingDirectoryContent() {
       )}
 
       {showPatientDeleteConfirmation && (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+        <div className="booking-modal-backdrop fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="patient-delete-confirmation-title"
-            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+            className="booking-bottom-sheet w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
           >
             <div className="flex flex-col items-center text-center">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
@@ -5162,12 +5385,12 @@ function DoctorBookingDirectoryContent() {
       )}
 
       {showPatientLogoutConfirmation && (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+        <div className="booking-modal-backdrop fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="patient-logout-confirmation-title"
-            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+            className="booking-bottom-sheet w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
           >
             <div className="flex flex-col items-center text-center">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-600">

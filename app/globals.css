@@ -32,3 +32,248 @@ body {
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
+@keyframes booking-backdrop-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes booking-dialog-enter {
+  from {
+    opacity: 0;
+    transform: translateY(0.5rem) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes booking-sheet-enter {
+  from {
+    opacity: 0.96;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.booking-motion-root :is(button, [role="button"], [data-tactile]) {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition-property: transform, translate, scale, color, background-color, border-color, box-shadow, opacity;
+  transition-duration: 150ms;
+  transition-timing-function: ease-out;
+}
+
+.booking-motion-root .scroll-reveal-visible {
+  opacity: 1;
+  translate: 0 0;
+}
+
+.booking-motion-root button:not(:disabled):not([aria-disabled="true"]):active,
+.booking-motion-root [role="button"]:not([aria-disabled="true"]):active,
+.booking-motion-root [data-tactile]:active {
+  scale: 0.96;
+}
+
+.booking-motion-root .booking-fab {
+  right: max(1rem, env(safe-area-inset-right));
+  bottom: max(1.25rem, env(safe-area-inset-bottom));
+  transition-duration: 200ms;
+}
+
+.booking-motion-root .booking-header-content {
+  transition: padding 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.booking-motion-root .booking-header-layout,
+.booking-motion-root .booking-header-row {
+  transition: gap 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.booking-motion-root .booking-header-logo,
+.booking-motion-root .booking-header-icon {
+  transition: width 200ms cubic-bezier(0.2, 0.8, 0.2, 1), height 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.booking-motion-root .booking-header-title {
+  transition: font-size 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.booking-motion-root .booking-header-subtitle,
+.booking-motion-root .booking-header-actions,
+.booking-motion-root .booking-header-search {
+  overflow: hidden;
+  transition:
+    max-height 200ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    margin-block-start 200ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 160ms ease-out,
+    transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.booking-motion-root .booking-header-subtitle {
+  max-height: 1.5rem;
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.booking-motion-root .booking-header-actions {
+  max-height: 4rem;
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.booking-motion-root .booking-header-search {
+  max-height: 6rem;
+  margin-block-start: 1.25rem;
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.booking-motion-root .booking-scroll-top {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(1rem) scale(0.9);
+  transition: opacity 200ms ease-out, transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.booking-motion-root[data-scrolled="true"] .booking-header-content {
+  padding-block: 0.5rem;
+}
+
+.booking-motion-root[data-scrolled="true"] .booking-header-layout,
+.booking-motion-root[data-scrolled="true"] .booking-header-row {
+  gap: 0;
+}
+
+.booking-motion-root[data-scrolled="true"] .booking-header-logo {
+  width: 2rem;
+  height: 2rem;
+}
+
+.booking-motion-root[data-scrolled="true"] .booking-header-icon {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.booking-motion-root[data-scrolled="true"] .booking-header-title {
+  font-size: 0.875rem;
+}
+
+.booking-motion-root[data-scrolled="true"] .booking-header-subtitle,
+.booking-motion-root[data-scrolled="true"] .booking-header-actions,
+.booking-motion-root[data-scrolled="true"] .booking-header-search {
+  max-height: 0;
+  opacity: 0;
+  transform: translateY(-0.5rem);
+}
+
+.booking-motion-root[data-scrolled="true"] .booking-header-search {
+  margin-block-start: 0;
+}
+
+.booking-motion-root[data-scrolled="true"] .booking-scroll-top {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+
+@media (min-width: 640px) {
+  .booking-motion-root .booking-header-search {
+    margin-block-start: 1.5rem;
+  }
+
+  .booking-motion-root[data-scrolled="true"] .booking-header-content {
+    padding-block: 0.75rem;
+  }
+
+  .booking-motion-root[data-scrolled="true"] .booking-header-title {
+    font-size: 1.125rem;
+  }
+}
+
+@media (min-width: 1024px) {
+  .booking-motion-root .booking-header-search {
+    margin-block-start: 2rem;
+  }
+}
+
+.booking-motion-root .booking-modal-backdrop {
+  animation: booking-backdrop-fade-in 180ms ease-out both;
+}
+
+.booking-motion-root .booking-bottom-sheet {
+  position: relative;
+  animation: booking-dialog-enter 200ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@media (max-width: 639px) {
+  .booking-motion-root .booking-modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .booking-motion-root .booking-bottom-sheet {
+    width: 100%;
+    max-width: 100%;
+    max-height: 90dvh;
+    border-radius: 1rem 1rem 0 0;
+    padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
+    animation: booking-sheet-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .booking-motion-root .booking-bottom-sheet::before {
+    position: absolute;
+    top: 0.55rem;
+    left: 50%;
+    width: 2.5rem;
+    height: 0.25rem;
+    border-radius: 9999px;
+    background: rgb(148 163 184 / 65%);
+    content: "";
+    pointer-events: none;
+    transform: translateX(-50%);
+    z-index: 20;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .booking-motion-root {
+    scroll-behavior: auto !important;
+  }
+
+  .booking-motion-root :is(button, [role="button"], [data-tactile]) {
+    transition-duration: 0.01ms;
+  }
+
+  .booking-motion-root .booking-header-content,
+  .booking-motion-root .booking-header-layout,
+  .booking-motion-root .booking-header-row,
+  .booking-motion-root .booking-header-logo,
+  .booking-motion-root .booking-header-icon,
+  .booking-motion-root .booking-header-title,
+  .booking-motion-root .booking-header-subtitle,
+  .booking-motion-root .booking-header-actions,
+  .booking-motion-root .booking-header-search,
+  .booking-motion-root .booking-scroll-top {
+    transition-duration: 0.01ms;
+  }
+
+  .booking-motion-root button:not(:disabled):not([aria-disabled="true"]):active,
+  .booking-motion-root [role="button"]:not([aria-disabled="true"]):active,
+  .booking-motion-root [data-tactile]:active {
+    scale: 1;
+  }
+
+  .booking-motion-root .booking-modal-backdrop,
+  .booking-motion-root .booking-bottom-sheet {
+    animation: none !important;
+  }
+}
