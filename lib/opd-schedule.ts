@@ -149,6 +149,43 @@ export function isDoctorSlotPastEnd(
     : currentMinutes >= endMinutes && currentMinutes < startMinutes;
 }
 
+export type DoctorSlotPhase = 'before' | 'active' | 'completed';
+
+export function getDoctorSlotPhase(
+  slot: Pick<DoctorSlot, 'start_time' | 'end_time'>,
+  bookingDate: string,
+  now = new Date()
+): DoctorSlotPhase | null {
+  const startTime = slot.start_time.slice(0, 5);
+  const endTime = slot.end_time.slice(0, 5);
+  if (!isTimeValue(startTime) || !isTimeValue(endTime) || startTime === endTime) return null;
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(bookingDate)) return null;
+  const [year, month, day] = bookingDate.split('-').map(Number);
+  const bookingDayStart = Date.UTC(year, month - 1, day);
+  const bookingDay = new Date(bookingDayStart);
+  if (
+    bookingDay.getUTCFullYear() !== year
+    || bookingDay.getUTCMonth() !== month - 1
+    || bookingDay.getUTCDate() !== day
+  ) return null;
+
+  const [startHour, startMinute] = startTime.split(':').map(Number);
+  const [endHour, endMinute] = endTime.split(':').map(Number);
+  const startMinutes = startHour * 60 + startMinute;
+  const endMinutes = endHour * 60 + endMinute;
+  const overnight = startMinutes > endMinutes;
+  const { year: currentYear, month: currentMonth, day: currentDay, hour, minute } =
+    getClinicDateTimeParts(now);
+  const currentTime = Date.UTC(currentYear, currentMonth - 1, currentDay, hour, minute);
+  const startDateTime = bookingDayStart + startMinutes * 60_000;
+  const endDateTime = bookingDayStart + endMinutes * 60_000 + (overnight ? 24 * 60 * 60_000 : 0);
+
+  if (currentTime < startDateTime) return 'before';
+  if (currentTime >= endDateTime) return 'completed';
+  return 'active';
+}
+
 export function isPatientCancellationClosed(
   slot: Pick<DoctorSlot, 'start_time'>,
   bookingDate: string,
