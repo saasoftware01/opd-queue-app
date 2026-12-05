@@ -15,6 +15,7 @@ import {
   formatOpdTime,
   formatOpdSessions,
   getOpdSessions,
+  getPreferredDoctorSlot,
   getDoctorSlotPhase,
   isPatientCancellationClosed,
   isDoctorSlotPastEnd,
@@ -48,7 +49,6 @@ import {
   CheckCircle2, 
   XCircle, 
   AlertCircle, 
-  ShieldCheck, 
   ArrowRight,
   Printer,
   Users,
@@ -64,11 +64,44 @@ import {
   UserRound,
   MapPin,
   CalendarDays,
-  ArrowUp,
+  Settings,
 } from 'lucide-react';
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const PATIENT_GENDER_OPTIONS = ['female', 'male', 'other', 'prefer-not-to-say'] as const;
+
+function getPatientProfileDetails(user: SupabaseUser | null) {
+  const metadata = user?.user_metadata;
+  const ageValue: unknown = metadata?.age;
+  const ageNumber = typeof ageValue === 'number'
+    ? ageValue
+    : typeof ageValue === 'string' && ageValue.trim()
+      ? Number(ageValue)
+      : Number.NaN;
+  const genderValue: unknown = metadata?.gender;
+  const phoneValue: unknown = metadata?.phone;
+
+  return {
+    fullName: typeof metadata?.full_name === 'string' ? metadata.full_name : '',
+    email: typeof user?.email === 'string' ? user.email : '',
+    phone: normalizeStoredMobileNumber(
+      typeof phoneValue === 'string'
+        ? phoneValue
+        : typeof user?.phone === 'string'
+          ? user.phone
+          : ''
+    ),
+    age: Number.isInteger(ageNumber) && ageNumber >= 0 && ageNumber <= 120
+      ? String(ageNumber)
+      : '',
+    gender: typeof genderValue === 'string'
+      && PATIENT_GENDER_OPTIONS.some((option) => option === genderValue)
+      ? genderValue
+      : '',
+  };
 }
 
 function ScrollReveal({
@@ -406,7 +439,7 @@ interface RazorpayCheckoutOptions {
   name: string;
   description: string;
   order_id: string;
-  prefill: { name: string; contact: string };
+  prefill: { name: string; contact: string; email?: string };
   handler: (response: RazorpayPaymentResponse) => void;
   modal: { ondismiss: () => void };
 }
@@ -581,10 +614,6 @@ function DoctorBookingDirectoryContent() {
   const scheduleSnapshotRef = useRef<Map<string, string> | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [currentTime, setCurrentTime] = useState(() => new Date());
-  const bookingMotionRootRef = useRef<HTMLDivElement>(null);
-  const headerActionsRef = useRef<HTMLDivElement>(null);
-  const searchRegionRef = useRef<HTMLDivElement>(null);
-  const scrollTopButtonRef = useRef<HTMLButtonElement>(null);
   const [scheduleTooltip, setScheduleTooltip] = useState<{
     id: string;
     text: string;
@@ -593,51 +622,14 @@ function DoctorBookingDirectoryContent() {
     above: boolean;
   } | null>(null);
 
-  useEffect(() => {
-    const applyScrolledState = (scrolled: boolean) => {
-      bookingMotionRootRef.current?.setAttribute('data-scrolled', String(scrolled));
-
-      for (const region of [headerActionsRef.current, searchRegionRef.current]) {
-        if (!region) continue;
-        region.inert = scrolled;
-        region.setAttribute('aria-hidden', String(scrolled));
-      }
-
-      if (scrollTopButtonRef.current) {
-        scrollTopButtonRef.current.tabIndex = scrolled ? 0 : -1;
-        scrollTopButtonRef.current.setAttribute('aria-hidden', String(!scrolled));
-      }
-    };
-
-    let lastScrolled = window.scrollY > 40;
-    let animationFrameId: number | null = null;
-    applyScrolledState(lastScrolled);
-
-    const handleScroll = () => {
-      if (animationFrameId !== null || (window.scrollY > 40) === lastScrolled) return;
-
-      animationFrameId = window.requestAnimationFrame(() => {
-        animationFrameId = null;
-        const nextScrolled = window.scrollY > 40;
-        if (nextScrolled === lastScrolled) return;
-        lastScrolled = nextScrolled;
-        applyScrolledState(nextScrolled);
-      });
-    };
-
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => {
-      window.removeEventListener('scroll', handleScroll);
-      if (animationFrameId !== null) window.cancelAnimationFrame(animationFrameId);
-    };
-  }, []);
-  
   // Selected doctor for booking modal
   const [selectedDoctor, setSelectedDoctor] = useState<DoctorDirectoryItem | null>(null);
   const [detailsDoctor, setDetailsDoctor] = useState<DoctorDirectoryItem | null>(null);
+  const [bookingModalPortalTarget, setBookingModalPortalTarget] = useState<HTMLDivElement | null>(null);
   
   // Form fields for new booking
   const [patientName, setPatientName] = useState('');
+  const [patientEmail, setPatientEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [patientAge, setPatientAge] = useState('');
   const [patientGender, setPatientGender] = useState('');
@@ -662,6 +654,7 @@ function DoctorBookingDirectoryContent() {
 
   // Patient authentication
   const [currentUser, setCurrentUser] = useState<SupabaseUser | null>(null);
+  const isBookingView = Boolean(selectedDoctor && currentUser);
   const [authReady, setAuthReady] = useState(false);
   const [patientAccountProfile, setPatientAccountProfile] = useState<PatientAccountProfile | null>(null);
   const [patientAccountProfileLoading, setPatientAccountProfileLoading] = useState(false);
@@ -689,12 +682,20 @@ function DoctorBookingDirectoryContent() {
   const [patientAccountToast, setPatientAccountToast] = useState('');
   const [patientOtpScheduledDeletionAt, setPatientOtpScheduledDeletionAt] = useState<string | null>(null);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
+  const [showPatientSettingsModal, setShowPatientSettingsModal] = useState(false);
+  const [patientSettingsName, setPatientSettingsName] = useState('');
+  const [patientSettingsEmail, setPatientSettingsEmail] = useState('');
+  const [patientSettingsAge, setPatientSettingsAge] = useState('');
+  const [patientSettingsGender, setPatientSettingsGender] = useState('');
+  const [patientSettingsSaving, setPatientSettingsSaving] = useState(false);
+  const [patientSettingsError, setPatientSettingsError] = useState('');
+  const [patientSettingsMessage, setPatientSettingsMessage] = useState('');
   const [showPatientLogoutConfirmation, setShowPatientLogoutConfirmation] = useState(false);
   const [showPatientDeleteConfirmation, setShowPatientDeleteConfirmation] = useState(false);
   const [patientDeleteLoading, setPatientDeleteLoading] = useState(false);
   const [patientDeleteError, setPatientDeleteError] = useState('');
-  const [showPatientPhoneEditor, setShowPatientPhoneEditor] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement>(null);
+  const bookingProfileSourceDoctorRef = useRef<string | null>(null);
   const patientAccountProfileUserIdRef = useRef<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [historyTickets, setHistoryTickets] = useState<PatientHistoryTicket[]>([]);
@@ -793,12 +794,18 @@ function DoctorBookingDirectoryContent() {
       setPatientAccountProfileLoading(Boolean(user));
       setPatientAccountProfileError('');
       setReferralCopyMessage('');
-      setShowPatientPhoneEditor(false);
     }
+    const profileDetails = getPatientProfileDetails(user);
+    setPatientName(profileDetails.fullName);
+    setPatientEmail(profileDetails.email);
+    setPhone(profileDetails.phone);
+    setPatientAge(profileDetails.age);
+    setPatientGender(profileDetails.gender);
     if (!user) {
       setCallAlertPreference(null);
       setActiveTab('DIRECTORY');
       setShowProfileMenu(false);
+      setShowPatientSettingsModal(false);
       return;
     }
 
@@ -811,13 +818,8 @@ function DoctorBookingDirectoryContent() {
       console.error('Failed to restore patient call alert preference:', error);
       setCallAlertPreference({ userId: user.id, enabled: false });
     }
-
-    const fullName = user.user_metadata?.full_name;
-    const userPhone = user.user_metadata?.phone;
-    if (typeof fullName === 'string') setPatientName(fullName);
-    if (typeof userPhone === 'string') setPhone(normalizeStoredMobileNumber(userPhone));
     setShowAuthModal(false);
-  }, []);
+  }, [setShowPatientSettingsModal, setShowAuthModal]);
 
   const fetchPatientAccountProfile = useCallback(async (userId: string) => {
     const { data, error } = await patientSupabase
@@ -917,6 +919,89 @@ function DoctorBookingDirectoryContent() {
     } catch (error: unknown) {
       console.error('Copying patient referral code failed:', error);
       setReferralCopyMessage('Could not copy the code. Please copy it manually.');
+    }
+  };
+
+  const openPatientSettings = () => {
+    if (!currentUser) return;
+    const profileDetails = getPatientProfileDetails(currentUser);
+    setPatientSettingsName(profileDetails.fullName);
+    setPatientSettingsEmail(profileDetails.email);
+    setPatientSettingsAge(profileDetails.age);
+    setPatientSettingsGender(profileDetails.gender);
+    setPatientSettingsError('');
+    setPatientSettingsMessage('');
+    setShowProfileMenu(false);
+    setShowPatientSettingsModal(true);
+  };
+
+  const handleSavePatientSettings = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!currentUser) {
+      setPatientSettingsError('Sign in again before saving your profile.');
+      return;
+    }
+
+    setPatientSettingsError('');
+    setPatientSettingsMessage('');
+    const fullName = patientSettingsName.trim();
+    const email = patientSettingsEmail.trim().toLowerCase();
+    const ageInput = patientSettingsAge.trim();
+    const gender = patientSettingsGender;
+    const currentEmail = currentUser.email?.trim().toLowerCase() || '';
+
+    if (!fullName) {
+      setPatientSettingsError('Enter your full name.');
+      return;
+    }
+    if (!email && currentEmail) {
+      setPatientSettingsError('Your email cannot be blank. Restore your current email to keep it unchanged.');
+      return;
+    }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setPatientSettingsError('Enter a valid email address.');
+      return;
+    }
+    if (ageInput) {
+      const age = Number(ageInput);
+      if (!Number.isInteger(age) || age < 0 || age > 120) {
+        setPatientSettingsError('Enter an age from 0 to 120.');
+        return;
+      }
+    }
+    if (gender && !PATIENT_GENDER_OPTIONS.some((option) => option === gender)) {
+      setPatientSettingsError('Select a valid gender option.');
+      return;
+    }
+
+    const emailChanged = Boolean(email && email !== currentEmail);
+    setPatientSettingsSaving(true);
+    try {
+      const { data, error } = await patientSupabase.auth.updateUser({
+        ...(emailChanged ? { email } : {}),
+        data: {
+          full_name: fullName,
+          age: ageInput ? Number(ageInput) : null,
+          gender: gender || null,
+        },
+      });
+      if (error) throw error;
+      if (!data.user) throw new Error('Your profile could not be refreshed. Sign in again and retry.');
+
+      applyAuthenticatedUser(data.user);
+      setPatientSettingsName(fullName);
+      setPatientSettingsAge(ageInput);
+      setPatientSettingsGender(gender);
+      setPatientSettingsMessage(
+        emailChanged
+          ? `Profile saved. Confirm the email change using the link sent to ${email}. Mobile updates require WhatsApp verification.`
+          : 'Profile details saved. Mobile updates require WhatsApp verification.'
+      );
+    } catch (error: unknown) {
+      console.error('Saving patient profile failed:', error);
+      setPatientSettingsError(getErrorMessage(error, 'Unable to save your profile. Please try again.'));
+    } finally {
+      setPatientSettingsSaving(false);
     }
   };
 
@@ -2027,6 +2112,7 @@ function DoctorBookingDirectoryContent() {
           const matched = formatted.find(d => d.id === urlDoctorId);
           if (matched) {
             setDetailsDoctor(matched);
+            setSelectedSlotId(getPreferredDoctorSlot(matched.slots)?.id || '');
           }
         }
       } catch (err: unknown) {
@@ -2399,6 +2485,22 @@ function DoctorBookingDirectoryContent() {
     );
   }, [doctors, searchQuery, urlClinicId]);
 
+  const openDoctorDetails = (doctor: DoctorDirectoryItem) => {
+    setDetailsDoctor(doctor);
+    setSelectedDoctor(null);
+    setSelectedSlotId(getPreferredDoctorSlot(doctor.slots)?.id || '');
+    setErrorMsg('');
+    bookingProfileSourceDoctorRef.current = null;
+  };
+
+  const closeDoctorModal = () => {
+    setSelectedDoctor(null);
+    setDetailsDoctor(null);
+    setSelectedSlotId('');
+    setErrorMsg('');
+    bookingProfileSourceDoctorRef.current = null;
+  };
+
   // 4. Quick Booking Submission
   const handleBooking = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2544,7 +2646,11 @@ function DoctorBookingDirectoryContent() {
             name: 'MediQueue',
             description: `OPD token booking - ${selectedDoctor.name}`,
             order_id: order.order_id,
-            prefill: { name: patientName.trim(), contact: `+91${cleanPhone}` },
+            prefill: {
+              name: patientName.trim(),
+              contact: `+91${cleanPhone}`,
+              ...(patientEmail.trim() ? { email: patientEmail.trim() } : {}),
+            },
             handler: async (paymentResponse) => {
               if (completed) return;
               completed = true;
@@ -2602,6 +2708,8 @@ function DoctorBookingDirectoryContent() {
       setSharedTrackingCredential(null);
       setCopyTrackingLinkMessage('');
       setSelectedSlotId('');
+      setDetailsDoctor(null);
+      bookingProfileSourceDoctorRef.current = null;
 
       void fetchPatientAccountProfile(currentUser.id)
         .then((profile) => {
@@ -3198,16 +3306,13 @@ function DoctorBookingDirectoryContent() {
       : `${confirmedTicketShiftName} Shift`
     : '';
   const nowServingTokenLabel = nowServingToken?.trim();
+  const modalDoctor = selectedDoctor ?? detailsDoctor;
   const handleBookNewToken = useCallback(() => {
     setActiveTab('DIRECTORY');
     setConfirmedTicket(null);
   }, []);
-  const handleScrollToTop = useCallback(() => {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
-
   return (
-    <div ref={bookingMotionRootRef} data-scrolled="false" className="booking-motion-root min-h-screen scroll-smooth bg-slate-50 pb-16 text-slate-900">
+    <div className="booking-motion-root min-h-screen scroll-smooth bg-slate-50 pb-16 text-slate-900">
       {scheduleUpdateToast && (
         <div
           className="fixed right-4 top-4 z-50 flex max-w-sm items-center gap-2 rounded-xl border border-emerald-200 bg-white px-4 py-3 text-sm font-semibold text-emerald-800 shadow-lg"
@@ -3246,95 +3351,73 @@ function DoctorBookingDirectoryContent() {
       )}
 
       {/* Header Banner */}
-      <header className="booking-sticky-header sticky top-0 z-30 border-b border-slate-800 bg-slate-950 text-white shadow-sm backdrop-blur-md">
-        <div className="booking-header-content mx-auto max-w-5xl px-4 py-4 sm:px-6 sm:py-5 lg:py-8">
-          <div className="booking-header-layout flex flex-col gap-3 sm:gap-4 lg:gap-5">
-            <div className="booking-header-row flex w-full flex-wrap items-center justify-between gap-3 sm:flex-nowrap sm:gap-4">
-            <div className="flex w-full min-w-0 items-center gap-2.5 sm:w-auto sm:gap-3">
-              <div className="booking-header-logo flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-lg shadow-blue-500/25 sm:h-11 sm:w-11">
-                <Stethoscope className="booking-header-icon h-6 w-6" />
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-950 text-white shadow-sm backdrop-blur-md">
+        <div className="mx-auto max-w-5xl px-4 py-4 sm:px-6 sm:py-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+            <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-lg shadow-blue-500/25 sm:h-11 sm:w-11">
+                <Stethoscope className="h-6 w-6" />
               </div>
               <div className="min-w-0">
-                <h1 className="booking-header-title truncate text-base font-black tracking-tight sm:text-xl">MediQueue Patient Portal</h1>
-                <p className="booking-header-subtitle truncate text-[10px] text-slate-400 sm:text-xs">Quick token booking & real-time queue tracker</p>
+                <h1 className="truncate text-base font-black tracking-tight sm:text-xl">MediQueue Patient Portal</h1>
+                <p className="truncate text-[10px] text-slate-400 sm:text-xs">
+                  Quick token booking & real-time queue tracker
+                </p>
               </div>
             </div>
 
-            <div
-              ref={headerActionsRef}
-              aria-hidden={false}
-              inert={false}
-              className="booking-header-actions ml-auto flex w-full items-center gap-2 sm:w-auto sm:shrink-0"
-            >
+            <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto sm:shrink-0 sm:flex-nowrap">
+          <button
+            type="button"
+            onClick={handleBookNewToken}
+            className="min-h-10 min-w-0 basis-[calc(50%-0.25rem)] shrink-0 grow-0 whitespace-nowrap rounded-xl border border-transparent bg-blue-600 px-3 py-2 text-xs font-bold text-white shadow-lg shadow-blue-900/20 transition-all hover:bg-blue-500 hover:shadow-blue-900/30 cursor-pointer sm:min-h-11 sm:basis-auto sm:border-0 sm:px-4 sm:py-2.5 sm:flex-none"
+          >
+            Book New Token
+          </button>
+
+          {currentUser && (
+            <div ref={profileMenuRef} className="relative min-w-0 basis-[calc(50%-0.25rem)] shrink-0 grow-0 sm:basis-auto sm:flex-none">
               <button
                 type="button"
-                onClick={handleBookNewToken}
-                className="min-h-10 min-w-0 basis-[calc(50%-0.25rem)] shrink-0 grow-0 whitespace-nowrap rounded-xl border border-transparent bg-blue-600 px-3 py-2 text-xs font-bold text-white shadow-lg shadow-blue-900/20 transition-all hover:bg-blue-500 hover:shadow-blue-900/30 cursor-pointer sm:min-h-11 sm:basis-auto sm:border-0 sm:px-4 sm:py-2.5 sm:flex-none"
+                aria-expanded={showProfileMenu}
+                onClick={() => setShowProfileMenu((open) => !open)}
+                className="group flex min-h-10 w-full min-w-0 items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-2 py-2 text-left shadow-lg shadow-black/10 transition-all hover:border-blue-400 hover:bg-slate-800 cursor-pointer sm:min-h-11 sm:w-auto sm:max-w-56 sm:gap-2 sm:px-2.5 sm:py-2.5"
               >
-                Book New Token
+                <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-blue-400 to-indigo-500 text-[8px] font-black text-white shadow-inner sm:h-4 sm:w-4 sm:text-[9px]">
+                  {(String(currentUser.user_metadata?.full_name || currentUser.email || 'P').trim().charAt(0) || 'P').toUpperCase()}
+                </span>
+                <span className="min-w-0 max-w-32 truncate text-[10px] font-bold text-white sm:text-xs">
+                  {String(currentUser.user_metadata?.full_name || currentUser.email || 'Patient')}
+                </span>
+                <ChevronDown className={`h-3 w-3 shrink-0 text-slate-400 transition-transform group-hover:text-white sm:h-3.5 sm:w-3.5 ${showProfileMenu ? 'rotate-180' : ''}`} />
               </button>
 
-              {currentUser && (
-                <div ref={profileMenuRef} className="relative min-w-0 basis-[calc(50%-0.25rem)] shrink-0 grow-0 sm:basis-auto sm:flex-none">
-                  <button
-                    type="button"
-                    aria-expanded={showProfileMenu}
-                    onClick={() => setShowProfileMenu((open) => !open)}
-                    className="group flex min-h-10 w-full min-w-0 items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-2 py-2 text-left shadow-lg shadow-black/10 transition-all hover:border-blue-400 hover:bg-slate-800 cursor-pointer sm:min-h-11 sm:w-auto sm:max-w-56 sm:gap-2 sm:px-2.5 sm:py-2.5"
-                  >
-                    <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-blue-400 to-indigo-500 text-[8px] font-black text-white shadow-inner sm:h-4 sm:w-4 sm:text-[9px]">
-                      {(String(currentUser.user_metadata?.full_name || currentUser.email || 'P').trim().charAt(0) || 'P').toUpperCase()}
-                    </span>
-                    <span className="min-w-0 max-w-32 truncate text-[10px] font-bold text-white sm:text-xs">
-                      {String(currentUser.user_metadata?.full_name || currentUser.email || 'Patient')}
-                    </span>
-                    <ChevronDown className={`h-3 w-3 shrink-0 text-slate-400 transition-transform group-hover:text-white sm:h-3.5 sm:w-3.5 ${showProfileMenu ? 'rotate-180' : ''}`} />
-                  </button>
-
-                  {showProfileMenu && (
-                    <div className="absolute right-0 top-[calc(100%+0.75rem)] z-40 max-h-[min(80vh,40rem)] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-3xl border border-slate-200 bg-white text-slate-900 shadow-2xl shadow-slate-950/20">
-                      <div className="border-b border-slate-800 bg-slate-950 px-4 py-4 text-white">
-                        <div className="flex items-start gap-3">
-                          <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-600 text-base font-black text-white ring-1 ring-blue-400">
-                            {(String(currentUser.user_metadata?.full_name || currentUser.email || 'P').trim().charAt(0) || 'P').toUpperCase()}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <p className="whitespace-normal break-words text-sm font-black">{String(currentUser.user_metadata?.full_name || 'Patient')}</p>
-                            <p className="truncate text-[11px] text-slate-400">{currentUser.email}</p>
-                          </div>
+              {showProfileMenu && (
+                <div className="absolute right-0 top-[calc(100%+0.75rem)] z-40 max-h-[min(80vh,40rem)] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-3xl border border-slate-200 bg-white text-slate-900 shadow-2xl shadow-slate-950/20">
+                  <div className="border-b border-slate-800 bg-slate-950 px-4 py-4 text-white">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-600 text-base font-black text-white ring-1 ring-blue-400">
+                          {(String(currentUser.user_metadata?.full_name || currentUser.email || 'P').trim().charAt(0) || 'P').toUpperCase()}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="whitespace-normal break-words text-sm font-black">{String(currentUser.user_metadata?.full_name || 'Patient')}</p>
                         </div>
-                        <p className="mt-3 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Patient account</p>
                       </div>
-                      <div className="space-y-1 p-2">
                       <button
                         type="button"
-                        onClick={() => setShowPatientPhoneEditor((open) => !open)}
-                        aria-expanded={showPatientPhoneEditor}
-                        className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-slate-600 transition-colors hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
+                        onClick={openPatientSettings}
+                        aria-label="Open patient settings"
+                        title="Patient Settings"
+                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-700 text-slate-300 transition hover:border-blue-400 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
                       >
-                        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-                          <Phone className="h-4 w-4" />
-                        </span>
-                        <span>{showPatientPhoneEditor ? 'Close mobile editor' : 'Update account mobile'}</span>
+                        <Settings className="h-4 w-4" />
                       </button>
-                      {showPatientPhoneEditor && (
-                        <div className="rounded-2xl bg-slate-50 p-3">
-                          <VerifiedPhoneEditor
-                            audience="patient"
-                            client={patientSupabase}
-                            initialPhone={
-                              typeof currentUser.user_metadata?.phone === 'string'
-                                ? currentUser.user_metadata.phone
-                                : currentUser.phone || ''
-                            }
-                            onVerified={(updatedPhone, user) => {
-                              applyAuthenticatedUser(user);
-                              setPhone(updatedPhone);
-                            }}
-                          />
-                        </div>
-                      )}
-                      {globalFreeModeEnabled === false && (
+                    </div>
+                    <p className="mt-3 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Patient account</p>
+                  </div>
+                  <div className="space-y-1 p-2">
+                    {globalFreeModeEnabled === false && (
                       <div className="space-y-3 rounded-2xl bg-blue-50 px-3 py-3">
                         <div className="flex items-center justify-between gap-3">
                           <span className="text-xs font-bold text-slate-700">Free Tokens Left</span>
@@ -3345,162 +3428,158 @@ function DoctorBookingDirectoryContent() {
                           </span>
                         </div>
                       </div>
-                      )}
-                      {patientAccountProfileError && (
-                        globalFreeModeEnabled === false || referralSystemEnabled
-                      ) && (
+                    )}
+                    {patientAccountProfileError && (
+                      (globalFreeModeEnabled === false || referralSystemEnabled) && (
                         <p className="px-3 py-1 text-[10px] leading-4 text-rose-600" role="status">
                           {patientAccountProfileError}
                         </p>
-                      )}
-                      {referralSystemEnabled && (
-                        <div className="space-y-2 rounded-2xl bg-blue-50 px-3 py-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="min-w-0">
-                              <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">Referral Code</span>
-                              <span className="mt-1 block break-all font-mono text-sm font-black text-slate-800">
-                                {patientAccountProfileLoading
-                                  ? 'Loading...'
-                                  : patientAccountProfile?.referral_code || '--'}
-                              </span>
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => void handleCopyReferralCode()}
-                              disabled={!patientAccountProfile?.referral_code}
-                              aria-label="Copy referral code"
-                              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-blue-200 bg-white px-3 py-2 text-xs font-bold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              {referralCopyMessage === 'Referral code copied.'
-                                ? <Check className="h-3.5 w-3.5" />
-                                : <Copy className="h-3.5 w-3.5" />}
-                              {referralCopyMessage === 'Referral code copied.' ? 'Copied' : 'Copy'}
-                            </button>
-                          </div>
-                          {referralCopyMessage && (
-                            <p
-                              className={`text-[10px] leading-4 ${
-                                referralCopyMessage === 'Referral code copied.' ? 'text-emerald-700' : 'text-rose-600'
-                              }`}
-                              role="status"
-                            >
-                              {referralCopyMessage}
-                            </p>
-                          )}
-                        </div>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => void handleOpenPatientTracker()}
-                        className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-slate-600 transition-colors hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
-                      >
-                        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-                          <Compass className="h-4 w-4" />
-                        </span>
-                        <span>Track My Turn</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleOpenHistory}
-                        className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-slate-600 transition-colors hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
-                      >
-                        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-violet-50 text-violet-600">
-                          <HistoryIcon className="h-4 w-4" />
-                        </span>
-                        <span>Booking History</span>
-                      </button>
-                      <div className="my-1 border-t border-slate-100" />
-                      <div className="flex items-center justify-between gap-3 rounded-2xl px-3 py-3">
-                        <span className="flex min-w-0 items-center gap-3">
-                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
-                            <Bell className="h-4 w-4" />
-                          </span>
+                      )
+                    )}
+                    {referralSystemEnabled && (
+                      <div className="space-y-2 rounded-2xl bg-blue-50 px-3 py-3">
+                        <div className="flex items-center justify-between gap-2">
                           <span className="min-w-0">
-                            <span className="block text-xs font-bold text-slate-700">Call alerts</span>
-                            <span className="block text-[10px] leading-4 text-slate-400">
-                              {callAlertsEnabled
-                                ? 'Saved for your account on this device'
-                                : 'For this account, until you turn it off'}
+                            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">Referral Code</span>
+                            <span className="mt-1 block break-all font-mono text-sm font-black text-slate-800">
+                              {patientAccountProfileLoading
+                                ? 'Loading...'
+                                : patientAccountProfile?.referral_code || '--'}
                             </span>
                           </span>
-                        </span>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-label="Call alerts"
-                          aria-checked={callAlertsEnabled}
-                          disabled={callAlertLoading || !currentUser || callAlertPreference?.userId !== currentUser.id}
-                          onClick={() => void (callAlertsEnabled ? disableCallAlerts() : enableCallAlerts())}
-                          className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                            callAlertsEnabled ? 'bg-blue-600' : 'bg-slate-300'
-                          }`}
-                        >
-                          <span
-                            className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                              callAlertsEnabled ? 'left-[22px]' : 'left-0.5'
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyReferralCode()}
+                            disabled={!patientAccountProfile?.referral_code}
+                            aria-label="Copy referral code"
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-blue-200 bg-white px-3 py-2 text-xs font-bold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {referralCopyMessage === 'Referral code copied.'
+                              ? <Check className="h-3.5 w-3.5" />
+                              : <Copy className="h-3.5 w-3.5" />}
+                            {referralCopyMessage === 'Referral code copied.' ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+                        {referralCopyMessage && (
+                          <p
+                            className={`text-[10px] leading-4 ${
+                              referralCopyMessage === 'Referral code copied.' ? 'text-emerald-700' : 'text-rose-600'
                             }`}
-                          />
-                        </button>
+                            role="status"
+                          >
+                            {referralCopyMessage}
+                          </p>
+                        )}
                       </div>
-                      {callAlertMessage && (
-                        <p className="px-3 pb-2 text-[10px] font-medium leading-4 text-slate-500" role="status">
-                          {callAlertMessage}
-                        </p>
-                      )}
-                      <div className="my-1 border-t border-slate-100" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenPatientTracker()}
+                      className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-slate-600 transition-colors hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
+                    >
+                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+                        <Compass className="h-4 w-4" />
+                      </span>
+                      <span>Track My Turn</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenHistory}
+                      className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-slate-600 transition-colors hover:bg-blue-50 hover:text-blue-700 cursor-pointer"
+                    >
+                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-violet-50 text-violet-600">
+                        <HistoryIcon className="h-4 w-4" />
+                      </span>
+                      <span>Booking History</span>
+                    </button>
+                    <div className="my-1 border-t border-slate-100" />
+                    <div className="flex items-center justify-between gap-3 rounded-2xl px-3 py-3">
+                      <span className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
+                          <Bell className="h-4 w-4" />
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block text-xs font-bold text-slate-700">Call alerts</span>
+                          <span className="block text-[10px] leading-4 text-slate-400">
+                            {callAlertsEnabled
+                              ? 'Saved for your account on this device'
+                              : 'For this account, until you turn it off'}
+                          </span>
+                        </span>
+                      </span>
                       <button
                         type="button"
-                        onClick={handlePatientAccountDeletionRequest}
-                        disabled={patientDeleteLoading}
-                        className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-rose-600 transition-colors hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                        role="switch"
+                        aria-label="Call alerts"
+                        aria-checked={callAlertsEnabled}
+                        disabled={callAlertLoading || !currentUser || callAlertPreference?.userId !== currentUser.id}
+                        onClick={() => void (callAlertsEnabled ? disableCallAlerts() : enableCallAlerts())}
+                        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                          callAlertsEnabled ? 'bg-blue-600' : 'bg-slate-300'
+                        }`}
                       >
-                        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
-                          <Trash2 className="h-4 w-4" />
-                        </span>
-                        <span>Delete account</span>
+                        <span
+                          className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                            callAlertsEnabled ? 'left-[22px]' : 'left-0.5'
+                          }`}
+                        />
                       </button>
-                      <button
-                        type="button"
-                        onClick={handlePatientLogout}
-                        disabled={authLoading}
-                        className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-rose-600 transition-colors hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
-                      >
-                        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
-                          <LogOut className="h-4 w-4" />
-                        </span>
-                        <span>{authLoading ? 'Signing out...' : 'Log Out'}</span>
-                      </button>
-                      </div>
                     </div>
-                  )}
+                    {callAlertMessage && (
+                      <p className="px-3 pb-2 text-[10px] font-medium leading-4 text-slate-500" role="status">
+                        {callAlertMessage}
+                      </p>
+                    )}
+                    <div className="my-1 border-t border-slate-100" />
+                    <button
+                      type="button"
+                      onClick={handlePatientAccountDeletionRequest}
+                      disabled={patientDeleteLoading}
+                      className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-rose-600 transition-colors hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
+                        <Trash2 className="h-4 w-4" />
+                      </span>
+                      <span>Delete account</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePatientLogout}
+                      disabled={authLoading}
+                      className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-rose-600 transition-colors hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
+                    >
+                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
+                        <LogOut className="h-4 w-4" />
+                      </span>
+                      <span>{authLoading ? 'Signing out...' : 'Log Out'}</span>
+                    </button>
+                  </div>
                 </div>
               )}
-
-              {!currentUser && authReady && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthTab('login');
-                    setShowAuthModal(true);
-                  }}
-                  className="flex min-h-10 min-w-0 basis-[calc(50%-0.25rem)] shrink-0 grow-0 items-center justify-center gap-1.5 rounded-xl border border-blue-500/40 bg-blue-600 px-3 py-2.5 text-xs font-bold text-white transition-colors hover:bg-blue-700 cursor-pointer sm:min-h-11 sm:basis-auto sm:flex-none"
-                >
-                  <UserRound className="h-3.5 w-3.5" />
-                  Sign In
-                </button>
-              )}
             </div>
-          </div>
-          </div>
+          )}
 
-          {/* Search Box */}
-          {activeTab === 'DIRECTORY' && (
-          <div
-            ref={searchRegionRef}
-            aria-hidden={false}
-            inert={false}
-            className="booking-header-search relative w-full max-w-3xl"
-          >
+          {!currentUser && authReady && (
+            <button
+              type="button"
+              onClick={() => {
+                setAuthTab('login');
+                setShowAuthModal(true);
+              }}
+              className="flex min-h-10 min-w-0 basis-[calc(50%-0.25rem)] shrink-0 grow-0 items-center justify-center gap-1.5 rounded-xl border border-blue-500/40 bg-blue-600 px-3 py-2.5 text-xs font-bold text-white transition-colors hover:bg-blue-700 cursor-pointer sm:min-h-11 sm:basis-auto sm:flex-none"
+            >
+              <UserRound className="h-3.5 w-3.5" />
+              Sign In
+            </button>
+          )}
+        </div>
+        </div>
+        </div>
+      </header>
+
+      {activeTab === 'DIRECTORY' && (
+        <div className="mx-auto mt-5 max-w-5xl px-4 sm:px-6">
+          <div className="relative w-full max-w-3xl">
             <div className="absolute inset-y-0 left-0 z-10 flex items-center pl-4 text-slate-400">
               <Search className="h-5 w-5" />
             </div>
@@ -3515,25 +3594,11 @@ function DoctorBookingDirectoryContent() {
               placeholder="Search doctors, clinics, or cities..."
               showNoMatches={false}
               clearable
-              className="w-full min-w-0 rounded-2xl border border-slate-700/80 bg-slate-900/90 py-3.5 pl-12 pr-12 text-sm text-white shadow-inner transition-all placeholder-slate-400 focus:border-transparent focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+              className="w-full min-w-0 rounded-2xl border border-slate-200 bg-white py-3.5 pl-12 pr-12 text-sm text-slate-900 shadow-sm transition-all placeholder-slate-400 focus:border-transparent focus:outline-hidden focus:ring-2 focus:ring-blue-500"
             />
           </div>
-          )}
         </div>
-      </header>
-
-      <button
-        ref={scrollTopButtonRef}
-        type="button"
-        data-tactile
-        aria-label="Scroll to top"
-        aria-hidden="true"
-        tabIndex={-1}
-        onClick={handleScrollToTop}
-        className="booking-scroll-top booking-fab fixed bottom-5 right-4 z-[45] inline-flex h-12 w-12 items-center justify-center rounded-full bg-blue-600 p-0 text-white shadow-xl shadow-blue-950/25"
-      >
-        <ArrowUp className="h-5 w-5" aria-hidden="true" />
-      </button>
+      )}
 
       {/* Main Container */}
       <main className="max-w-5xl mx-auto px-4 sm:px-6 mt-8 sm:mt-10">
@@ -4172,12 +4237,12 @@ function DoctorBookingDirectoryContent() {
                       data-tactile
                       tabIndex={0}
                       aria-label={`View details for ${doc.name}`}
-                      onClick={() => setDetailsDoctor(doc)}
+                      onClick={() => openDoctorDetails(doc)}
                       onKeyDown={(event) => {
                         if (event.target !== event.currentTarget) return;
                         if (event.key === 'Enter' || event.key === ' ') {
                           event.preventDefault();
-                          setDetailsDoctor(doc);
+                          openDoctorDetails(doc);
                         }
                       }}
                       className="group relative h-full cursor-pointer overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
@@ -4185,16 +4250,16 @@ function DoctorBookingDirectoryContent() {
                     <div className="flex h-full flex-col justify-between p-5">
                     <div>
                       {/* Top badges */}
-                      <div className="flex min-h-8 items-start justify-between gap-2 mb-3">
-                        <span className="flex min-h-7 max-w-[55%] items-center rounded-full border border-blue-100 bg-blue-50 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wide leading-4 text-blue-700">
+                      <div className="mb-3 flex flex-wrap items-center gap-2">
+                        <span className="inline-flex min-h-7 min-w-0 max-w-full items-center whitespace-normal break-words rounded-full border border-blue-100 bg-blue-50 px-3 py-1 text-[10px] font-extrabold uppercase leading-4 tracking-wide text-blue-700">
                           {doc.department_name}
                         </span>
                         
-                        <span className="flex min-h-7 max-w-[45%] items-center gap-1 rounded-full border border-emerald-100 bg-emerald-50 px-2.5 py-1 text-[10px] font-extrabold leading-4 text-emerald-700">
+                        <span className="inline-flex min-h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-emerald-100 bg-emerald-50 px-3 py-1 text-[10px] font-extrabold leading-4 text-emerald-700">
                           {hasFreeToken
                             ? <Ticket className="h-3 w-3 shrink-0" />
                             : <IndianRupee className="h-3 w-3 shrink-0" />}
-                          <span className="truncate">{bookingFeeLabel}</span>
+                          <span className="min-w-0 whitespace-normal break-words">{bookingFeeLabel}</span>
                         </span>
                       </div>
 
@@ -4258,7 +4323,7 @@ function DoctorBookingDirectoryContent() {
                       </div>
 
                       <div
-                        className="mt-3 flex min-w-0 snap-x snap-mandatory items-center gap-2 overflow-x-auto scroll-smooth no-scrollbar"
+                        className="mt-3 flex min-w-0 flex-wrap items-center gap-2"
                         title={doc.opd_sessions.length > 0 ? formatOpdSessions(doc.opd_sessions) : `${doc.opd_timing} (${doc.opd_shift})`}
                       >
                         {doc.opd_sessions.length > 0
@@ -4268,7 +4333,7 @@ function DoctorBookingDirectoryContent() {
                                 type="button"
                                 data-schedule-tooltip-trigger
                                 key={`${session.shift}-${session.start_time}-${session.end_time}-${index}`}
-                                className="flex min-h-10 min-w-[calc(50%-0.25rem)] shrink-0 snap-start items-center gap-1 overflow-hidden rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-2 py-2 text-left text-[10px] font-semibold text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                                className="flex min-h-10 min-w-0 max-w-full flex-1 items-center gap-1.5 rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-2 text-left text-[10px] font-semibold leading-4 text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
                                 title={formatOpdSessions([session])}
                                 aria-label={`${formatCompactOpdSessions([session])}. Tap to see full schedule.`}
                                 aria-describedby={scheduleTooltip?.id === `schedule-tooltip-${doc.id}-${index}` ? scheduleTooltip.id : undefined}
@@ -4278,7 +4343,7 @@ function DoctorBookingDirectoryContent() {
                                 }}
                               >
                                 <Clock className="h-3 w-3 shrink-0 text-blue-600" />
-                                <span className="min-w-0 truncate whitespace-nowrap leading-4">
+                                <span className="min-w-0 whitespace-normal break-words leading-4">
                                   {formatCompactOpdSessions([session])}
                                 </span>
                               </button>
@@ -4288,7 +4353,7 @@ function DoctorBookingDirectoryContent() {
                             <button
                               type="button"
                               data-schedule-tooltip-trigger
-                              className="flex min-h-10 min-w-full shrink-0 snap-start items-center gap-2 overflow-hidden rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-2 text-left text-[11px] font-semibold text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                              className="flex min-h-10 min-w-0 max-w-full flex-1 items-center gap-2 rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-2 text-left text-[11px] font-semibold leading-4 text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
                               title={`${doc.opd_timing} (${doc.opd_shift})`}
                               aria-label={`${doc.opd_timing} (${doc.opd_shift}). Tap to see full schedule.`}
                               aria-describedby={scheduleTooltip?.id === `schedule-tooltip-${doc.id}-legacy` ? scheduleTooltip.id : undefined}
@@ -4298,7 +4363,7 @@ function DoctorBookingDirectoryContent() {
                               }}
                             >
                               <Clock className="h-3.5 w-3.5 shrink-0 text-blue-600" />
-                              <span className="min-w-0 truncate whitespace-nowrap leading-4">
+                              <span className="min-w-0 whitespace-normal break-words leading-4">
                                 {`${doc.opd_timing} (${doc.opd_shift})`}
                               </span>
                             </button>
@@ -4319,19 +4384,19 @@ function DoctorBookingDirectoryContent() {
                       )}
 
                       {(doc.waiting_count ?? 0) > 0 ? (
-                        <div className="mt-2 flex items-center justify-between rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-2 text-xs">
-                          <span className="flex items-center gap-1.5 font-medium text-slate-500">
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-2.5 text-xs">
+                          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 font-medium text-slate-500">
                             <Users className="h-3.5 w-3.5 text-blue-600" />
-                            <span>Waiting in line</span>
+                            <span className="whitespace-normal break-words">Waiting in line</span>
                           </span>
-                          <span className="font-bold text-slate-900">
+                          <span className="min-w-0 max-w-full whitespace-normal break-words text-right font-bold text-slate-900">
                             {doc.waiting_count} {doc.waiting_count === 1 ? 'patient' : 'patients'}
                           </span>
                         </div>
                       ) : (
-                        <div className="mt-2 flex items-center gap-1.5 rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-2 text-xs font-medium text-slate-500">
-                          <Users className="h-3.5 w-3.5 text-blue-600" />
-                          <span>No patients waiting yet</span>
+                        <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2 rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-2.5 text-xs font-medium text-slate-500">
+                          <Users className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+                          <span className="min-w-0 whitespace-normal break-words">No patients waiting yet</span>
                         </div>
                       )}
                     </div>
@@ -4346,18 +4411,18 @@ function DoctorBookingDirectoryContent() {
         )}
       </main>
 
-      {detailsDoctor && (
+      {detailsDoctor && modalDoctor && (
         <div
           className="booking-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3 backdrop-blur-md animate-in fade-in duration-200 sm:p-5"
-          onClick={() => setDetailsDoctor(null)}
+          onClick={closeDoctorModal}
           onKeyDown={(event) => {
-            if (event.key === 'Escape') setDetailsDoctor(null);
+            if (event.key === 'Escape') closeDoctorModal();
           }}
         >
           <section
             role="dialog"
             aria-modal="true"
-            aria-labelledby="doctor-details-title"
+            aria-labelledby="doctor-modal-title"
             onClick={(event) => event.stopPropagation()}
             className="booking-bottom-sheet flex max-h-[min(48rem,92dvh)] w-full max-w-3xl flex-col overflow-hidden rounded-[1.75rem] border border-white/60 bg-white shadow-2xl shadow-slate-950/30"
           >
@@ -4367,26 +4432,31 @@ function DoctorBookingDirectoryContent() {
               <div className="relative flex items-start justify-between gap-4">
                 <div className="flex min-w-0 items-center gap-3.5 sm:gap-4">
                   <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-white/15 bg-white/10 text-lg font-black text-white shadow-lg backdrop-blur-sm sm:h-16 sm:w-16 sm:text-xl">
-                    {detailsDoctor.name.trim().split(/\s+/).slice(0, 2).map((part) => part.charAt(0)).join('').toUpperCase() || 'D'}
+                    {modalDoctor.name.trim().split(/\s+/).slice(0, 2).map((part) => part.charAt(0)).join('').toUpperCase() || 'D'}
                   </span>
                   <div className="min-w-0">
-                    <h2 id="doctor-details-title" className="break-words text-xl font-black tracking-tight sm:text-2xl">{detailsDoctor.name}</h2>
+                    <span className="text-[10px] font-bold uppercase tracking-[0.18em] text-blue-200">
+                      {isBookingView ? 'Quick OPD booking' : 'Doctor details'}
+                    </span>
+                    <h2 id="doctor-modal-title" className="break-words text-xl font-black tracking-tight sm:text-2xl">
+                      {isBookingView ? 'Book a token' : modalDoctor.name}
+                    </h2>
                     <p className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-blue-100/80">
                       <Building2 className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{detailsDoctor.clinic_name || 'Clinic'} · Room {detailsDoctor.room_number}</span>
+                      <span className="whitespace-normal break-words">{modalDoctor.clinic_name || 'Clinic'} · Room {modalDoctor.room_number}</span>
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setDetailsDoctor(null)}
-                  aria-label="Close doctor details"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/10 text-xl font-bold text-white/75 transition-colors hover:bg-white/20 hover:text-white"
+                  onClick={closeDoctorModal}
+                  aria-label="Close doctor modal"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/10 text-xl font-bold text-white/75 transition-all duration-150 hover:bg-white/20 hover:text-white active:scale-[0.97]"
                 >
                   &times;
                 </button>
               </div>
-              <div className="relative mt-5 flex flex-wrap items-center gap-2">
+              {!isBookingView && <div className="relative mt-5 flex flex-wrap items-center gap-2">
                 <span className="rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-[11px] font-bold text-white/90">
                   {detailsDoctor.department_name}
                 </span>
@@ -4418,9 +4488,15 @@ function DoctorBookingDirectoryContent() {
                   <Star className="h-3.5 w-3.5 fill-current" />
                   {formatDoctorRating(detailsDoctor.rating)} <span className="font-medium text-amber-100/70">/ 5 rating</span>
                 </span>
-              </div>
+              </div>}
             </div>
 
+            {isBookingView ? (
+              <div
+                ref={setBookingModalPortalTarget}
+                className="min-h-0 flex-1 overflow-y-auto bg-slate-50/70 p-4 sm:p-7"
+              />
+            ) : (
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto bg-slate-50/70 p-4 sm:space-y-5 sm:p-7">
               <div className="grid gap-4 sm:grid-cols-2">
                 <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
@@ -4526,16 +4602,14 @@ function DoctorBookingDirectoryContent() {
                 </p>
               )}
             </div>
+            )}
 
-            <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-slate-200 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-7 sm:py-4">
-              <p className="hidden text-[11px] text-slate-400 sm:block">
-                {getDoctorClosureReason(detailsDoctor) ? 'This doctor is not accepting bookings today.' : 'Review the schedule before booking your visit.'}
-              </p>
-              <div className="flex flex-col-reverse gap-2 sm:flex-row">
+            {!isBookingView && (
+            <div className="flex shrink-0 gap-3 border-t border-slate-200 bg-white px-4 py-3 sm:px-7 sm:py-4">
                 <button
                   type="button"
-                  onClick={() => setDetailsDoctor(null)}
-                  className="rounded-xl border border-slate-200 px-5 py-3 text-xs font-bold text-slate-600 transition-colors hover:bg-slate-50"
+                  onClick={closeDoctorModal}
+                  className="min-h-11 flex-1 rounded-xl border border-slate-200 px-4 py-3 text-xs font-bold text-slate-600 transition-all duration-150 hover:bg-slate-50 active:scale-[0.97]"
                 >
                   Close details
                 </button>
@@ -4543,23 +4617,33 @@ function DoctorBookingDirectoryContent() {
                   type="button"
                   disabled={Boolean(getDoctorClosureReason(detailsDoctor))}
                   onClick={() => {
-                    setDetailsDoctor(null);
+                    if (
+                      currentUser
+                      && bookingProfileSourceDoctorRef.current !== detailsDoctor.id
+                    ) {
+                      const profileDetails = getPatientProfileDetails(currentUser);
+                      setPatientName(profileDetails.fullName);
+                      setPatientEmail(profileDetails.email);
+                      setPhone(profileDetails.phone);
+                      setPatientAge(profileDetails.age);
+                      setPatientGender(profileDetails.gender);
+                      bookingProfileSourceDoctorRef.current = detailsDoctor.id;
+                    }
                     setSelectedDoctor(detailsDoctor);
-                    setSelectedSlotId('');
                     setErrorMsg('');
                     setAuthError('');
                     setAuthNotice('');
                     if (!currentUser) setShowAuthModal(true);
                   }}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-xs font-bold text-white shadow-lg shadow-blue-900/15 transition-all hover:bg-blue-700 hover:shadow-xl disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none"
+                  className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-xs font-bold text-white shadow-lg shadow-blue-900/15 transition-all duration-150 hover:bg-blue-700 hover:shadow-xl active:scale-[0.97] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none"
                 >
                   {getDoctorClosureReason(detailsDoctor)
                     ? 'Closed Today'
                     : currentUser ? 'Book a token' : 'Sign in to book'}
                   {!getDoctorClosureReason(detailsDoctor) && <ArrowRight className="h-4 w-4" />}
                 </button>
-              </div>
             </div>
+            )}
           </section>
         </div>
       )}
@@ -4640,38 +4724,36 @@ function DoctorBookingDirectoryContent() {
         </div>
       )}
 
-      {/* QUICK BOOKING MODAL */}
-      {selectedDoctor && currentUser && (
-        <div className="booking-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Quick OPD booking"
-            className="booking-bottom-sheet max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-8"
-          >
-            
-            <div className="flex items-start justify-between pb-4 border-b border-slate-100 mb-5">
-              <div>
-                <span className="text-[10px] font-bold text-blue-600 uppercase tracking-widest block">
-                  Quick OPD Booking
-                </span>
-                <h3 className="text-lg font-black text-slate-900">{selectedDoctor.name}</h3>
-                <p className="text-xs text-slate-500">{selectedDoctor.clinic_name} · {selectedDoctor.room_number}</p>
-              </div>
-
-              <div className="px-3 py-1 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-black">
-                Fee set at booking
-              </div>
+      {selectedDoctor && currentUser && bookingModalPortalTarget && createPortal(
+        <div className="flex min-h-full flex-col gap-4">
+          <div className="grid gap-3 rounded-2xl border border-blue-100 bg-white p-3 shadow-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:p-4">
+            <div className="min-w-0">
+              <p className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-blue-600">Doctor</p>
+              <p className="mt-0.5 break-words text-sm font-black text-slate-900">{selectedDoctor.name}</p>
+              <p className="mt-0.5 break-words text-xs text-slate-500">
+                {selectedDoctor.clinic_name || 'Clinic'} · Room {selectedDoctor.room_number}
+              </p>
             </div>
+            <div className="min-w-0 rounded-xl bg-blue-50 px-3 py-2 sm:min-w-36">
+              <p className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-blue-600">Selected shift</p>
+              <p className="mt-0.5 break-words text-xs font-black text-blue-900">
+                {selectedBookingSlot?.slot_name || 'Select a shift'}
+              </p>
+              <p className="text-[11px] leading-4 text-slate-600">
+                {selectedBookingSlot ? formatDoctorSlotTiming(selectedBookingSlot) : 'Choose a shift below'}
+              </p>
+            </div>
+          </div>
 
-            {errorMsg && (
+          {errorMsg && (
               <div className="mb-4 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-500 mt-0.5" />
                 <span className="leading-relaxed flex-1">{errorMsg}</span>
               </div>
             )}
 
-            <form onSubmit={handleBooking} className="space-y-4">
+          <form onSubmit={handleBooking} className="flex flex-1 flex-col">
+              <div className="flex-1 space-y-4 pb-4">
               <ScrollReveal className="grid grid-cols-2 gap-3">
                 <div>
                   <p className="mb-1 text-xs font-bold uppercase tracking-wider text-slate-700">
@@ -4739,6 +4821,21 @@ function DoctorBookingDirectoryContent() {
                 </div>
               </div>
 
+              <div>
+                <label htmlFor="booking-patient-email" className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-700">
+                  Email Address
+                </label>
+                <input
+                  id="booking-patient-email"
+                  type="email"
+                  autoComplete="email"
+                  value={patientEmail}
+                  onChange={(event) => setPatientEmail(event.target.value)}
+                  placeholder="name@example.com"
+                  className="w-full rounded-xl border border-slate-300 bg-slate-50 px-4 py-2.5 text-sm text-slate-900 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
@@ -4797,46 +4894,39 @@ function DoctorBookingDirectoryContent() {
                   This is the patient&apos;s contact number. The WhatsApp tracking link will be sent to your signed-in account&apos;s mobile number.
                 </span>
               </div>
+              <p className="pt-1 text-center text-[11px] text-slate-500">
+                Max 2 online bookings per day per mobile number.
+              </p>
+            </div>
 
-              <div className="pt-2 flex gap-3">
+            <div className="sticky bottom-0 mt-auto flex shrink-0 gap-3 border-t border-slate-200 bg-white py-3">
                 <button
                   type="button"
                   onClick={() => {
                     setSelectedDoctor(null);
-                    setSelectedSlotId('');
+                    setErrorMsg('');
                   }}
-                  className="w-1/3 py-3 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  className="min-h-11 flex-1 rounded-xl border border-slate-200 px-4 py-3 text-xs font-bold text-slate-600 transition-all duration-150 hover:bg-white active:scale-[0.97]"
                 >
-                  Cancel
+                  &larr; Back to details
                 </button>
 
                 <button
                   type="submit"
                   disabled={submitting || isSelectedBookingSlotUnavailable}
-                  className="w-2/3 py-3 rounded-xl shadow-md text-xs font-black text-white bg-blue-600 hover:bg-blue-700 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                  className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-4 py-3 text-xs font-black text-white shadow-md transition-all duration-150 hover:bg-blue-700 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Ticket className="w-4 h-4" />
                   <span>
                     {submitting
-                      ? 'Processing Booking...'
-                      : 'Continue to Book'}
+                      ? 'Processing...'
+                      : 'Confirm Token'}
                   </span>
                 </button>
               </div>
-              <p className="mt-2 text-center text-[11px] text-slate-500">
-                Max 2 online bookings per day per mobile number.
-              </p>
-            </form>
-
-            <div className="mt-4 pt-3 border-t border-slate-100 text-center">
-              <span className="text-[10px] text-slate-400 font-semibold flex items-center justify-center gap-1">
-                <ShieldCheck className="w-3.5 h-3.5 text-blue-600" />
-                <span>Verified Clinic Provider</span>
-              </span>
-            </div>
-
-          </div>
-        </div>
+          </form>
+        </div>,
+        bookingModalPortalTarget
       )}
 
       {showAuthModal && (
@@ -5267,6 +5357,152 @@ function DoctorBookingDirectoryContent() {
         document.body
       )}
 
+      {showPatientSettingsModal && currentUser && typeof document !== 'undefined' && createPortal(
+        <div
+          className="booking-modal-backdrop fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !patientSettingsSaving) {
+              setShowPatientSettingsModal(false);
+            }
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="patient-settings-title"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !patientSettingsSaving) {
+                setShowPatientSettingsModal(false);
+              }
+            }}
+            className="booking-bottom-sheet flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
+          >
+            <header className="flex items-start justify-between gap-4 border-b border-slate-100 bg-slate-50/80 px-5 py-4 sm:px-6">
+              <div>
+                <span className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-blue-600">Patient account</span>
+                <h2 id="patient-settings-title" className="mt-1 text-lg font-black text-slate-900">Patient Settings</h2>
+                <p className="mt-0.5 text-xs text-slate-500">Review and update your profile details.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPatientSettingsModal(false)}
+                disabled={patientSettingsSaving}
+                aria-label="Close Patient Settings"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-400 transition hover:bg-slate-200 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <XCircle className="h-5 w-5" />
+              </button>
+            </header>
+
+            <form onSubmit={(event) => void handleSavePatientSettings(event)} className="flex min-h-0 flex-1 flex-col">
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 sm:p-6">
+                <label className="block text-xs font-bold text-slate-700">
+                  Full Name
+                  <input
+                    type="text"
+                    autoComplete="name"
+                    maxLength={120}
+                    required
+                    value={patientSettingsName}
+                    onChange={(event) => setPatientSettingsName(event.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 outline-none transition focus:border-blue-400 focus:bg-white focus:ring-4 focus:ring-blue-100"
+                  />
+                </label>
+
+                <label className="block text-xs font-bold text-slate-700">
+                  Email Address
+                  <input
+                    type="email"
+                    autoComplete="email"
+                    value={patientSettingsEmail}
+                    onChange={(event) => setPatientSettingsEmail(event.target.value)}
+                    placeholder="name@example.com"
+                    className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 outline-none transition focus:border-blue-400 focus:bg-white focus:ring-4 focus:ring-blue-100"
+                  />
+                  <span className="mt-1 block text-[10px] font-medium leading-4 text-slate-500">
+                    Confirm the email change from the link sent to your new address.
+                  </span>
+                </label>
+
+                <VerifiedPhoneEditor
+                  key={currentUser.id}
+                  audience="patient"
+                  client={patientSupabase}
+                  initialPhone={
+                    typeof currentUser.user_metadata?.phone === 'string'
+                      ? currentUser.user_metadata.phone
+                      : currentUser.phone || ''
+                  }
+                  onVerified={(updatedPhone, user) => {
+                    applyAuthenticatedUser(user);
+                    setPhone(updatedPhone);
+                  }}
+                />
+
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block text-xs font-bold text-slate-700">
+                    Age
+                    <input
+                      type="number"
+                      min="0"
+                      max="120"
+                      inputMode="numeric"
+                      value={patientSettingsAge}
+                      onChange={(event) => setPatientSettingsAge(event.target.value)}
+                      className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 outline-none transition focus:border-blue-400 focus:bg-white focus:ring-4 focus:ring-blue-100"
+                    />
+                  </label>
+                  <label className="block text-xs font-bold text-slate-700">
+                    Gender
+                    <select
+                      value={patientSettingsGender}
+                      onChange={(event) => setPatientSettingsGender(event.target.value)}
+                      className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 outline-none transition focus:border-blue-400 focus:bg-white focus:ring-4 focus:ring-blue-100"
+                    >
+                      <option value="">Select</option>
+                      <option value="female">Female</option>
+                      <option value="male">Male</option>
+                      <option value="other">Other</option>
+                      <option value="prefer-not-to-say">Prefer not to say</option>
+                    </select>
+                  </label>
+                </div>
+
+                {patientSettingsError && (
+                  <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs font-semibold text-rose-700">
+                    {patientSettingsError}
+                  </p>
+                )}
+                {patientSettingsMessage && (
+                  <p role="status" aria-live="polite" className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs font-semibold text-emerald-700">
+                    {patientSettingsMessage}
+                  </p>
+                )}
+              </div>
+
+              <footer className="flex shrink-0 gap-3 border-t border-slate-100 bg-white px-5 py-4 sm:px-6">
+                <button
+                  type="button"
+                  onClick={() => setShowPatientSettingsModal(false)}
+                  disabled={patientSettingsSaving}
+                  className="min-h-11 flex-1 rounded-xl border border-slate-200 px-4 py-3 text-xs font-bold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={patientSettingsSaving}
+                  className="min-h-11 flex-1 rounded-xl bg-blue-600 px-4 py-3 text-xs font-black text-white shadow-md transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {patientSettingsSaving ? 'Saving...' : 'Save Profile'}
+                </button>
+              </footer>
+            </form>
+          </section>
+        </div>,
+        document.body
+      )}
+
       {showCancelBookingModal && (
         <div className="booking-modal-backdrop fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
           <div
@@ -5434,6 +5670,7 @@ function DoctorBookingDirectoryContent() {
           </div>
         </div>
       )}
+
 
     </div>
   );
