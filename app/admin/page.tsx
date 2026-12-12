@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import type { Session } from '@supabase/supabase-js';
 import {
@@ -9,6 +9,7 @@ import {
   ArrowUpRight,
   Building2,
   CheckCircle2,
+  ChevronDown,
   ClipboardList,
   Clock3,
   Trash2,
@@ -23,11 +24,12 @@ import {
   Save,
   Stethoscope,
   Users,
+  UserRound,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
 import PasswordInput from '@/app/components/PasswordInput';
 
-type AdminView = 'overview' | 'clinics' | 'patients' | 'tickets' | 'audit';
+type AdminView = 'overview' | 'clinics' | 'patients' | 'audit';
 type DirectoryEntity = 'clinic' | 'doctor';
 type AccountEntity = 'clinic' | 'patient';
 
@@ -54,6 +56,8 @@ interface AdminDoctor {
 
 interface AdminClinic {
   id: string;
+  owner_email: string | null;
+  owner_phone: string | null;
   name: string;
   type: string | null;
   phone: string | null;
@@ -73,6 +77,7 @@ interface AdminPatient {
   phone: string | null;
   email: string | null;
   account_status: string;
+  registered_at: string | null;
 }
 
 interface AccountToDelete {
@@ -81,18 +86,10 @@ interface AccountToDelete {
   name: string;
 }
 
-interface AdminTicket {
-  id: string;
-  token_code: string;
-  status: string;
-  created_at: string;
-  doctor_name: string;
-  clinic_name: string;
-}
-
 interface AdminOverview {
   clinics: number;
   doctors: number;
+  patients: number;
   bookingsToday: number;
   waitingToday: number;
   completedToday: number;
@@ -102,7 +99,6 @@ const navigation: { id: AdminView; label: string; icon: typeof LayoutDashboard }
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'clinics', label: 'Clinics & fees', icon: Building2 },
   { id: 'patients', label: 'Patients', icon: Users },
-  { id: 'tickets', label: 'Token lookup', icon: Search },
   { id: 'audit', label: 'Audit log', icon: ClipboardList },
 ];
 
@@ -121,6 +117,8 @@ export default function AdminPage() {
   const [session, setSession] = useState<Session | null>(null);
   const [adminAuthorized, setAdminAuthorized] = useState(false);
   const [loadingSession, setLoadingSession] = useState(true);
+  const [showAdminProfileMenu, setShowAdminProfileMenu] = useState(false);
+  const adminProfileRef = useRef<HTMLDivElement>(null);
   const [loadingView, setLoadingView] = useState(false);
   const [activeView, setActiveView] = useState<AdminView>('overview');
   const [email, setEmail] = useState('');
@@ -132,30 +130,37 @@ export default function AdminPage() {
   const [clinics, setClinics] = useState<AdminClinic[]>([]);
   const [patients, setPatients] = useState<AdminPatient[]>([]);
   const [audit, setAudit] = useState<AdminAuditRecord[]>([]);
-  const [tickets, setTickets] = useState<AdminTicket[]>([]);
-  const [tokenQuery, setTokenQuery] = useState('');
-  const [searchedToken, setSearchedToken] = useState('');
   const [clinicFilter, setClinicFilter] = useState('');
   const [pendingUpdate, setPendingUpdate] = useState('');
   const [accountToDelete, setAccountToDelete] = useState<AccountToDelete | null>(null);
   const [deletingAccount, setDeletingAccount] = useState(false);
 
-  async function loadView(view: AdminView, accessToken: string, query?: string) {
-    if (view === 'tickets' && !query?.trim()) {
-      setErrorMessage('');
-      setSuccessMessage('');
-      setTickets([]);
-      setSearchedToken('');
-      setActiveView(view);
-      return;
-    }
+  useEffect(() => {
+    if (!showAdminProfileMenu) return;
 
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !adminProfileRef.current?.contains(event.target)) {
+        setShowAdminProfileMenu(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowAdminProfileMenu(false);
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showAdminProfileMenu]);
+
+  async function loadView(view: AdminView, accessToken: string) {
     setLoadingView(true);
     setErrorMessage('');
     setSuccessMessage('');
     try {
       const params = new URLSearchParams({ view });
-      if (view === 'tickets' && query) params.set('q', query);
       const response = await fetch(`/api/admin?${params.toString()}`, {
         headers: { authorization: `Bearer ${accessToken}` },
         cache: 'no-store',
@@ -177,9 +182,6 @@ export default function AdminPage() {
         setClinics(result.clinics || []);
       } else if (view === 'patients') {
         setPatients(result.patients || []);
-      } else if (view === 'tickets') {
-        setTickets(result.tickets || []);
-        setSearchedToken(query || '');
       } else {
         setAudit(result.audit || []);
       }
@@ -239,6 +241,7 @@ export default function AdminPage() {
   }
 
   async function handleLogout() {
+    setShowAdminProfileMenu(false);
     const { error } = await supabase.auth.signOut();
     if (error) {
       setErrorMessage(error.message);
@@ -250,21 +253,9 @@ export default function AdminPage() {
     setClinics([]);
     setPatients([]);
     setAudit([]);
-    setTickets([]);
     setAccountToDelete(null);
     setErrorMessage('');
     setSuccessMessage('');
-  }
-
-  async function handleTokenSearch(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!session) return;
-    const query = tokenQuery.trim().toUpperCase();
-    if (!query) {
-      setErrorMessage('Enter a token number to search.');
-      return;
-    }
-    await loadView('tickets', session.access_token, query);
   }
 
   async function updateDirectoryListing(entity: DirectoryEntity, id: string, listed: boolean) {
@@ -434,20 +425,48 @@ export default function AdminPage() {
               <p className="text-xs text-slate-500">Platform control center</p>
             </div>
           </div>
-          <div className="flex items-center gap-3">
-            <div className="hidden max-w-56 items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 sm:flex">
-              <Mail className="h-4 w-4 shrink-0 text-slate-400" />
-              <span className="truncate text-sm font-medium text-slate-600">{session.user.email}</span>
-            </div>
+          <div className="relative" ref={adminProfileRef}>
             <button
               type="button"
-              onClick={handleLogout}
-              aria-label="Sign out"
-              className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-500"
+              onClick={() => setShowAdminProfileMenu((open) => !open)}
+              aria-expanded={showAdminProfileMenu}
+              aria-controls="admin-profile-menu"
+              className="group inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-blue-300 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 sm:gap-2.5 sm:px-3"
             >
-              <LogOut className="h-4 w-4" />
-              <span className="hidden sm:inline">Sign out</span>
+              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-600 text-white">
+                <UserRound className="h-4 w-4" />
+              </span>
+              <span>Admin</span>
+              <ChevronDown className={`h-4 w-4 text-slate-400 transition-transform group-hover:text-slate-600 ${showAdminProfileMenu ? 'rotate-180' : ''}`} />
             </button>
+            {showAdminProfileMenu && (
+              <div
+                id="admin-profile-menu"
+                className="absolute right-0 top-[calc(100%+0.75rem)] z-50 w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-3xl border border-slate-200 bg-white text-slate-900 shadow-2xl shadow-slate-950/20"
+              >
+                <div className="border-b border-slate-800 bg-slate-950 px-4 py-4 text-white">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Admin account</p>
+                  <div className="mt-2 flex min-w-0 items-center gap-2.5">
+                    <Mail className="h-4 w-4 shrink-0 text-blue-300" />
+                    <span className="min-w-0 break-all text-sm font-semibold">
+                      {session.user.email || 'No email address'}
+                    </span>
+                  </div>
+                </div>
+                <div className="p-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleLogout()}
+                    className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-rose-600 transition-colors hover:bg-rose-50"
+                  >
+                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
+                      <LogOut className="h-4 w-4" />
+                    </span>
+                    <span>Log Out</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </header>
@@ -513,6 +532,7 @@ export default function AdminPage() {
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                 <MetricCard label="Registered clinics" value={overview?.clinics} icon={Building2} />
                 <MetricCard label="Doctors" value={overview?.doctors} icon={Stethoscope} />
+                <MetricCard label="Registered patients" value={overview?.patients} icon={UserRound} />
                 <MetricCard label="Bookings today" value={overview?.bookingsToday} icon={Users} />
                 <MetricCard label="Waiting today" value={overview?.waitingToday} icon={Clock3} />
                 <MetricCard label="Completed today" value={overview?.completedToday} icon={CheckCircle2} />
@@ -564,8 +584,14 @@ export default function AdminPage() {
                         {[clinic.city, clinic.address].filter(Boolean).join(' · ') || 'No location provided'}
                       </p>
                       <p className="mt-1 text-xs text-slate-500">
-                        {[clinic.phone, clinic.is_free ? 'Free booking' : `Booking fee ₹${Number(clinic.booking_fee).toLocaleString('en-IN')}`]
-                          .filter(Boolean).join(' · ') || 'No phone or booking fee recorded'}
+                        Owner email: {clinic.owner_email || 'Not available'}
+                        {' · '}
+                        Owner phone: {clinic.owner_phone ? `+91 ${clinic.owner_phone}` : 'Not available'}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Clinic contact: {clinic.phone || 'Not provided'}
+                        {' · '}
+                        {clinic.is_free ? 'Free booking' : `Booking fee ₹${Number(clinic.booking_fee).toLocaleString('en-IN')}`}
                       </p>
                       <p className="mt-1 text-xs text-slate-400">Added {formatDate(clinic.created_at)}</p>
                     </div>
@@ -649,6 +675,9 @@ export default function AdminPage() {
                             {[patient.email, patient.phone].filter(Boolean).join(' · ') || 'No contact details'}
                           </p>
                           <p className="mt-1 text-xs capitalize text-slate-400">{statusLabel(patient.account_status)}</p>
+                          <p className="mt-1 text-xs text-slate-400">
+                            Registered {patient.registered_at ? formatDate(patient.registered_at) : 'date unavailable'}
+                          </p>
                         </div>
                         <button
                           type="button"
@@ -669,52 +698,6 @@ export default function AdminPage() {
                     ))}
                   </ul>
                 </section>
-              )}
-            </div>
-          )}
-
-          {activeView === 'tickets' && (
-            <div className="space-y-5">
-              <div>
-                <p className="text-sm font-semibold text-blue-700">Support lookup</p>
-                <h2 className="mt-1 text-2xl font-bold tracking-tight">Find a token</h2>
-                <p className="mt-1 text-sm text-slate-500">Search an exact token number. Patient contact details are not shown.</p>
-              </div>
-              <form onSubmit={handleTokenSearch} className="flex flex-col gap-2 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row">
-                <input
-                  type="search"
-                  value={tokenQuery}
-                  onChange={(event) => setTokenQuery(event.target.value)}
-                  placeholder="For example, GEN-001"
-                  aria-label="Token number"
-                  className="min-w-0 flex-1 rounded-xl border border-slate-200 px-4 py-3 text-sm uppercase outline-none focus:border-blue-400"
-                />
-                <button
-                  type="submit"
-                  disabled={loadingView}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-60"
-                >
-                  <Search className="h-4 w-4" /> Search
-                </button>
-              </form>
-              {searchedToken && (
-                <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-                  {tickets.length === 0 ? (
-                    <EmptyState message={`No booking found for token ${searchedToken}.`} />
-                  ) : (
-                    <ul className="divide-y divide-slate-100">
-                      {tickets.map((ticket) => (
-                        <li key={ticket.id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-                          <div>
-                            <p className="font-bold">{ticket.token_code} <span className="ml-2 rounded-full bg-blue-50 px-2 py-1 text-xs font-semibold capitalize text-blue-700">{statusLabel(ticket.status)}</span></p>
-                            <p className="mt-1 text-sm text-slate-600">{ticket.clinic_name} · {ticket.doctor_name}</p>
-                          </div>
-                          <p className="text-xs text-slate-500">Booked {formatDate(ticket.created_at)}</p>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
               )}
             </div>
           )}

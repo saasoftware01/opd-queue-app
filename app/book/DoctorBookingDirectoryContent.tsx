@@ -1229,12 +1229,17 @@ function DoctorBookingDirectoryContent() {
   const requestPatientOtp = async (
     phoneNumber: string,
     purpose: 'registration' | 'password_reset',
-    fallbackError: string
+    fallbackError: string,
+    email?: string
   ): Promise<string | null> => {
     const response = await fetch('/api/auth/whatsapp/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phoneNumber, purpose }),
+      body: JSON.stringify({
+        phoneNumber,
+        purpose,
+        ...(purpose === 'registration' && email ? { email } : {}),
+      }),
     });
     const result: unknown = await response.json();
 
@@ -1340,7 +1345,9 @@ function DoctorBookingDirectoryContent() {
         if (!isValidIndianMobileNumber(cleanPhone)) {
           throw new Error(MOBILE_NUMBER_ERROR_MESSAGE);
         }
-        if (!authEmail.trim()) throw new Error('Please enter your email address.');
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(authEmail.trim())) {
+          throw new Error('Enter a valid email address.');
+        }
 
         const { referralProgramEnabled } = await refreshReferralSystemSetting();
         const referralCode = referralProgramEnabled ? patientReferralCode.trim().toUpperCase() : '';
@@ -1349,7 +1356,8 @@ function DoctorBookingDirectoryContent() {
           const scheduledDeletionAt = await requestPatientOtp(
             cleanPhone,
             'registration',
-            'Unable to send a verification code. Please try again.'
+            'Unable to send a verification code. Please try again.',
+            authEmail.trim()
           );
           setPatientOtpScheduledDeletionAt(scheduledDeletionAt);
           setPatientOtpPurpose('registration');
@@ -1414,7 +1422,7 @@ function DoctorBookingDirectoryContent() {
           setPatientAccountToast('Welcome back! Your account has been restored.');
         } else {
           const { data, error } = await patientSupabase.auth.signUp({
-            email: authEmail.trim(),
+            email: authEmail.trim().toLowerCase(),
             password: authPassword,
             options: {
               data: {
@@ -1425,10 +1433,16 @@ function DoctorBookingDirectoryContent() {
               },
             },
           });
-          if (error) throw error;
+          if (error) {
+            const message = error.message.toLowerCase();
+            if (message.includes('already registered') || message.includes('user already exists')) {
+              throw new Error('This email is already registered. Please use another email address or sign in.');
+            }
+            throw error;
+          }
           if (!data.user) throw new Error('Unable to create your account. Please try again.');
           if (data.user.identities?.length === 0) {
-            throw new Error('This email is already registered. Please sign in instead.');
+            throw new Error('This email is already registered. Please use another email address or sign in.');
           }
 
           if (!data.session) {
@@ -1486,7 +1500,8 @@ function DoctorBookingDirectoryContent() {
         patientOtpPurpose,
         patientOtpPurpose === 'registration'
           ? 'Unable to send a verification code. Please try again.'
-          : 'Unable to send a password-reset code.'
+          : 'Unable to send a password-reset code.',
+        patientOtpPurpose === 'registration' ? authEmail.trim() : undefined
       );
       setPatientOtp('');
       setPatientOtpScheduledDeletionAt(scheduledDeletionAt);
@@ -1571,6 +1586,7 @@ function DoctorBookingDirectoryContent() {
 
   const handlePatientAccountDeletionRequest = () => {
     setShowProfileMenu(false);
+    setShowPatientSettingsModal(false);
     setPatientDeleteError('');
     setShowPatientDeleteConfirmation(true);
   };
@@ -3533,17 +3549,6 @@ function DoctorBookingDirectoryContent() {
                     <div className="my-1 border-t border-slate-100" />
                     <button
                       type="button"
-                      onClick={handlePatientAccountDeletionRequest}
-                      disabled={patientDeleteLoading}
-                      className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-rose-600 transition-colors hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
-                    >
-                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
-                        <Trash2 className="h-4 w-4" />
-                      </span>
-                      <span>Delete account</span>
-                    </button>
-                    <button
-                      type="button"
                       onClick={handlePatientLogout}
                       disabled={authLoading}
                       className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-rose-600 transition-colors hover:bg-rose-50 disabled:opacity-50 cursor-pointer"
@@ -5107,7 +5112,16 @@ function DoctorBookingDirectoryContent() {
                     required
                     autoComplete="email"
                     value={authEmail}
-                    onChange={(e) => setAuthEmail(e.target.value)}
+                    onChange={(e) => {
+                      setAuthEmail(e.target.value);
+                      setAuthError('');
+                      setAuthNotice('');
+                      if (patientOtpSent && patientOtpPurpose === 'registration') {
+                        setPatientOtpSent(false);
+                        setPatientOtpPurpose(null);
+                        setPatientOtp('');
+                      }
+                    }}
                     placeholder="patient@example.com"
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                   />
@@ -5467,6 +5481,28 @@ function DoctorBookingDirectoryContent() {
                     </select>
                   </label>
                 </div>
+
+                <section className="rounded-2xl border border-rose-200 bg-rose-50/70 p-4">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-600">
+                      <Trash2 className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-xs font-bold text-rose-900">Delete account</h3>
+                      <p className="mt-1 text-[10px] leading-4 text-rose-800">
+                        Schedule your account for deletion. You can restore it by signing in within 30 days.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handlePatientAccountDeletionRequest}
+                        disabled={patientDeleteLoading}
+                        className="mt-3 min-h-10 rounded-xl border border-rose-300 bg-white px-3.5 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        Delete account
+                      </button>
+                    </div>
+                  </div>
+                </section>
 
                 {patientSettingsError && (
                   <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs font-semibold text-rose-700">

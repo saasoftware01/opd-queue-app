@@ -68,7 +68,12 @@ export default function RegisterClinicPage() {
     const response = await fetch('/api/auth/whatsapp/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phoneNumber: mobile, purpose: 'registration', audience: 'clinic' }),
+      body: JSON.stringify({
+        phoneNumber: mobile,
+        purpose: 'registration',
+        audience: 'clinic',
+        email: email.trim(),
+      }),
     });
     const result: unknown = await response.json();
     const resultRecord = isRecord(result) ? result : null;
@@ -115,6 +120,10 @@ export default function RegisterClinicPage() {
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setErrorMsg('Enter a valid email address.');
+      return;
+    }
     if (!isValidPassword(password)) {
       setErrorMsg(PASSWORD_REQUIREMENT);
       return;
@@ -604,6 +613,10 @@ export default function RegisterClinicPage() {
                     value={email}
                     onChange={(e) => {
                       setEmail(e.target.value);
+                      setOwnerOtpSent(false);
+                      setOwnerOtpPhone('');
+                      setOwnerOtp('');
+                      setSuccessMsg('');
                       if (errorMsg) setErrorMsg('');
                     }}
                     placeholder="admin@clinic.com"

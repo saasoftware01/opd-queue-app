@@ -1,5 +1,6 @@
 import { getClinicDayRange } from '@/lib/clinic-day';
 import { authenticateAdminRequest, isAdminAuthFailure } from '@/lib/server/admin-auth';
+import { normalizeIndianMobile } from '@/lib/server/whatsapp-otp';
 
 interface DirectoryUpdatePayload {
   entity?: unknown;
@@ -17,9 +18,10 @@ export async function GET(request: Request) {
   try {
     if (view === 'overview') {
       const { start, end } = getClinicDayRange();
-      const [clinics, doctors, bookingsToday, waitingToday, completedToday, recentActivity] = await Promise.all([
+      const [clinics, doctors, patients, bookingsToday, waitingToday, completedToday, recentActivity] = await Promise.all([
         auth.admin.from('clinics').select('id', { count: 'exact', head: true }),
         auth.admin.from('doctors').select('id', { count: 'exact', head: true }),
+        auth.admin.from('patients').select('id', { count: 'exact', head: true }),
         auth.admin.from('tickets').select('id', { count: 'exact', head: true }).gte('created_at', start).lt('created_at', end),
         auth.admin.from('tickets').select('id', { count: 'exact', head: true }).eq('status', 'waiting').gte('created_at', start).lt('created_at', end),
         auth.admin.from('tickets').select('id', { count: 'exact', head: true }).eq('status', 'completed').gte('created_at', start).lt('created_at', end),
@@ -33,6 +35,7 @@ export async function GET(request: Request) {
       const failedQuery = [
         ['Clinic count', clinics.error],
         ['Doctor count', doctors.error],
+        ['Patient count', patients.error],
         ['Today booking count', bookingsToday.error],
         ['Today waiting count', waitingToday.error],
         ['Today completed count', completedToday.error],
@@ -48,6 +51,7 @@ export async function GET(request: Request) {
         overview: {
           clinics: clinics.count || 0,
           doctors: doctors.count || 0,
+          patients: patients.count || 0,
           bookingsToday: bookingsToday.count || 0,
           waitingToday: waitingToday.count || 0,
           completedToday: completedToday.count || 0,
@@ -60,7 +64,7 @@ export async function GET(request: Request) {
       const [clinics, doctors, departments, feeSettings] = await Promise.all([
         auth.admin
           .from('clinics')
-          .select('id, name, type, phone, city, address, booking_fee, is_listed, created_at')
+          .select('id, owner_id, name, type, phone, city, address, booking_fee, is_listed, created_at')
           .order('name'),
         auth.admin
           .from('doctors')
@@ -84,22 +88,47 @@ export async function GET(request: Request) {
         return Response.json({ error: 'Unable to load clinics, doctors, and booking fee settings.' }, { status: 500 });
       }
 
+      const ownerIds = [...new Set(
+        (clinics.data || [])
+          .map((clinic) => clinic.owner_id)
+          .filter((ownerId): ownerId is string => typeof ownerId === 'string')
+      )];
+      const ownerAccounts = await Promise.all(ownerIds.map(async (ownerId) => {
+        const { data, error } = await auth.admin.auth.admin.getUserById(ownerId);
+        return { ownerId, user: data.user, error };
+      }));
+      const failedOwnerLookup = ownerAccounts.find(({ error }) => error);
+      if (failedOwnerLookup) {
+        console.error('Clinic owner contact lookup failed:', failedOwnerLookup.error);
+        return Response.json({ error: 'Unable to load clinic owner contact details.' }, { status: 500 });
+      }
+
+      const ownerAccountsById = new Map(
+        ownerAccounts.flatMap(({ ownerId, user }) => user ? [[ownerId, user] as const] : [])
+      );
       const departmentNames = new Map((departments.data || []).map((department) => [department.id, department.name]));
       const feeSettingsByClinic = new Map((feeSettings.data || []).map((setting) => [setting.clinic_id, setting]));
-      const clinicRecords = (clinics.data || []).map((clinic) => ({
-        ...clinic,
-        ...(feeSettingsByClinic.get(clinic.id) || {
-          is_free: Number(clinic.booking_fee) === 0,
-          booking_fee: clinic.booking_fee ?? 0,
-          currency: 'INR',
-        }),
-        doctors: (doctors.data || [])
-          .filter((doctor) => doctor.clinic_id === clinic.id)
-          .map((doctor) => ({
-            ...doctor,
-            department_name: doctor.department_id ? departmentNames.get(doctor.department_id) || null : null,
-          })),
-      }));
+      const clinicRecords = (clinics.data || []).map((clinic) => {
+        const owner = clinic.owner_id ? ownerAccountsById.get(clinic.owner_id) : null;
+        return {
+          ...clinic,
+          owner_email: owner?.email || null,
+          owner_phone: normalizeIndianMobile(owner?.user_metadata?.phone)?.mobile
+            ?? normalizeIndianMobile(owner?.phone)?.mobile
+            ?? null,
+          ...(feeSettingsByClinic.get(clinic.id) || {
+            is_free: Number(clinic.booking_fee) === 0,
+            booking_fee: clinic.booking_fee ?? 0,
+            currency: 'INR',
+          }),
+          doctors: (doctors.data || [])
+            .filter((doctor) => doctor.clinic_id === clinic.id)
+            .map((doctor) => ({
+              ...doctor,
+              department_name: doctor.department_id ? departmentNames.get(doctor.department_id) || null : null,
+            })),
+        };
+      });
 
       return Response.json({ clinics: clinicRecords });
     }
@@ -115,75 +144,29 @@ export async function GET(request: Request) {
         return Response.json({ error: 'Unable to load patient accounts.' }, { status: 500 });
       }
 
-      return Response.json({ patients: patients || [] });
-    }
-
-    if (view === 'tickets') {
-      const tokenNumber = url.searchParams.get('q')?.trim().toUpperCase() || '';
-      if (!tokenNumber || tokenNumber.length > 50) {
-        return Response.json({ error: 'Enter a valid token number to search.' }, { status: 400 });
-      }
-
-      const { data: tickets, error: ticketError } = await auth.admin
-        .from('tickets')
-        .select('id, token_code, status, doctor_id, created_at')
-        .eq('token_code', tokenNumber)
-        .order('created_at', { ascending: false })
-        .limit(20);
-
-      if (ticketError) {
-        console.error('Admin token lookup failed:', ticketError);
-        return Response.json({ error: 'Unable to search for that token.' }, { status: 500 });
-      }
-
-      const { error: auditError } = await auth.admin.from('admin_audit_logs').insert({
-        actor_id: auth.user.id,
-        action: 'token_lookup',
-        entity_type: 'ticket_search',
-        metadata: { match_count: tickets?.length || 0 },
-      });
-
-      if (auditError) {
-        console.error('Admin token lookup audit insert failed:', auditError);
-        return Response.json({ error: 'The token lookup could not be recorded.' }, { status: 500 });
-      }
-
-      const doctorIds = [...new Set((tickets || []).map((ticket) => ticket.doctor_id).filter(Boolean))];
-      const { data: doctors, error: doctorError } = doctorIds.length
-        ? await auth.admin.from('doctors').select('id, name, clinic_id').in('id', doctorIds)
+      const patientRecords = patients || [];
+      const { data: registrationDates, error: registrationDatesError } = patientRecords.length
+        ? await auth.admin.rpc('get_patient_registration_dates', {
+          p_patient_ids: patientRecords.map((patient) => patient.id),
+        })
         : { data: [], error: null };
 
-      if (doctorError) {
-        console.error('Admin token doctor lookup failed:', doctorError);
-        return Response.json({ error: 'Unable to load the token clinic details.' }, { status: 500 });
+      if (registrationDatesError) {
+        console.error('Patient registration date lookup failed:', registrationDatesError);
+        return Response.json({ error: 'Unable to load patient registration dates.' }, { status: 500 });
       }
 
-      const clinicIds = [...new Set((doctors || []).map((doctor) => doctor.clinic_id).filter(Boolean))];
-      const { data: clinics, error: clinicError } = clinicIds.length
-        ? await auth.admin.from('clinics').select('id, name').in('id', clinicIds)
-        : { data: [], error: null };
-
-      if (clinicError) {
-        console.error('Admin token clinic lookup failed:', clinicError);
-        return Response.json({ error: 'Unable to load the token clinic details.' }, { status: 500 });
-      }
-
-      const doctorById = new Map((doctors || []).map((doctor) => [doctor.id, doctor]));
-      const clinicById = new Map((clinics || []).map((clinic) => [clinic.id, clinic]));
-
+      const registrationDatesByPatientId = new Map(
+        (registrationDates || []).map((record: { patient_id: string; registered_at: string }) => [
+          record.patient_id,
+          record.registered_at,
+        ])
+      );
       return Response.json({
-        tickets: (tickets || []).map((ticket) => {
-          const doctor = ticket.doctor_id ? doctorById.get(ticket.doctor_id) : null;
-          const clinic = doctor?.clinic_id ? clinicById.get(doctor.clinic_id) : null;
-          return {
-            id: ticket.id,
-            token_code: ticket.token_code,
-            status: ticket.status,
-            created_at: ticket.created_at,
-            doctor_name: doctor?.name || 'Unassigned',
-            clinic_name: clinic?.name || 'Unknown clinic',
-          };
-        }),
+        patients: patientRecords.map((patient) => ({
+          ...patient,
+          registered_at: registrationDatesByPatientId.get(patient.id) || null,
+        })),
       });
     }
 

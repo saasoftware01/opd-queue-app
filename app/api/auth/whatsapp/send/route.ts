@@ -65,11 +65,20 @@ export async function POST(request: Request) {
     : audienceValue === 'clinic'
       ? 'clinic'
       : null;
+  const registrationEmail = purpose === 'registration' && 'email' in body && typeof body.email === 'string'
+    ? body.email.trim().toLowerCase()
+    : null;
   if (!phone) {
     return jsonResponse({ error: 'Enter a valid 10-digit Indian mobile number.' }, 400);
   }
   if (!purpose) return jsonResponse({ error: 'A valid OTP purpose is required.' }, 400);
   if (!audience) return jsonResponse({ error: 'A valid account type is required.' }, 400);
+  if (
+    purpose === 'registration'
+    && (!registrationEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(registrationEmail))
+  ) {
+    return jsonResponse({ error: 'Enter a valid email address.' }, 400);
+  }
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -181,6 +190,22 @@ export async function POST(request: Request) {
         { error: 'An account is already registered with this mobile number.' },
         409
       );
+    }
+
+    if (!scheduledDeletionAt && registrationEmail) {
+      const { data: emailExists, error: emailLookupError } = await admin.rpc(
+        'registration_email_exists',
+        { p_email: registrationEmail }
+      );
+      if (emailLookupError) {
+        console.error(`${audience} registration email lookup failed:`, emailLookupError);
+        return jsonResponse({ error: 'Unable to verify this email address.' }, 500);
+      }
+      if (emailExists) {
+        return jsonResponse({
+          error: 'This email is already registered. Please use another email address or sign in.',
+        }, 409);
+      }
     }
   }
 
