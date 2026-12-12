@@ -31,6 +31,8 @@ import {
   sanitizeMobileNumberInput,
 } from '@/lib/mobile-number';
 import { getClinicDateString, getClinicDateTimeParts } from '@/lib/clinic-day';
+import { getBrowserLocation } from '@/lib/browser-geolocation';
+import { MAX_GEOFENCE_ACCURACY_METERS } from '@/lib/clinic-geofence';
 import {
   DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE,
   MAX_SELF_SERVICE_BOOKINGS_PER_DAY,
@@ -2560,6 +2562,12 @@ function DoctorBookingDirectoryContent() {
       if (!patientGender) {
         throw new Error('Please select the patient gender.');
       }
+      const qrLocation = bookingSource === 'clinic_qr_walkin'
+        ? await getBrowserLocation()
+        : null;
+      if (qrLocation && qrLocation.accuracy > MAX_GEOFENCE_ACCURACY_METERS) {
+        throw new Error('Your location is not precise enough. Enable precise location and try again, or book online.');
+      }
 
       const { data: currentSchedule, error: scheduleError } = await patientSupabase
         .from('doctors')
@@ -2628,6 +2636,11 @@ function DoctorBookingDirectoryContent() {
           phone_number: cleanPhone,
           patient_age: age,
           patient_gender: patientGender,
+          ...(qrLocation ? {
+            location_latitude: qrLocation.latitude,
+            location_longitude: qrLocation.longitude,
+            location_accuracy: qrLocation.accuracy,
+          } : {}),
         }),
       });
       const bookingResult: unknown = await bookingResponse.json();

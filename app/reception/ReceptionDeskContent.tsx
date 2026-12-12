@@ -54,6 +54,8 @@ import {
   OpdSession,
 } from '@/lib/opd-schedule';
 import { getErrorMessage } from '@/lib/error-message';
+import { getBrowserLocation } from '@/lib/browser-geolocation';
+import { MAX_GEOFENCE_ACCURACY_METERS } from '@/lib/clinic-geofence';
 import {
   isValidIndianMobileNumber,
   MOBILE_NUMBER_ERROR_MESSAGE,
@@ -83,6 +85,8 @@ interface ClinicLocation {
   name: string;
   city: string | null;
   address: string | null;
+  location_latitude: number | null;
+  location_longitude: number | null;
 }
 
 interface QueueTicket {
@@ -218,6 +222,9 @@ export default function ReceptionDeskPage() {
   const [showClinicQrModal, setShowClinicQrModal] = useState(false);
   const [clinicQrDataUrl, setClinicQrDataUrl] = useState('');
   const [clinicQrError, setClinicQrError] = useState('');
+  const [clinicLocationSaving, setClinicLocationSaving] = useState(false);
+  const [clinicLocationError, setClinicLocationError] = useState('');
+  const [clinicLocationMessage, setClinicLocationMessage] = useState('');
   const callChimeAudioContextRef = useRef<AudioContext | null>(null);
   const doctorProfileRef = useRef<HTMLDivElement>(null);
   const doctorProfileButtonRef = useRef<HTMLButtonElement>(null);
@@ -276,6 +283,63 @@ export default function ReceptionDeskPage() {
     url.searchParams.set('booking_source', 'clinic_qr_walkin');
     return url.toString();
   }, [currentDoctor]);
+  const hasClinicLocation = typeof currentClinic?.location_latitude === 'number'
+    && typeof currentClinic?.location_longitude === 'number';
+
+  const setClinicLocationFromDevice = async () => {
+    if (!currentDoctor?.id || !currentClinic) return;
+    setClinicLocationSaving(true);
+    setClinicLocationError('');
+    setClinicLocationMessage('');
+
+    try {
+      const location = await getBrowserLocation();
+      if (location.accuracy > MAX_GEOFENCE_ACCURACY_METERS) {
+        throw new Error('GPS accuracy is too low. Move near a window or outdoors and try again.');
+      }
+
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!session?.access_token) throw new Error('Your staff session has expired. Sign in again.');
+
+      const response = await fetch('/api/reception/clinic-location', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${session.access_token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          doctor_id: currentDoctor.id,
+          latitude: location.latitude,
+          longitude: location.longitude,
+          accuracy: location.accuracy,
+        }),
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const message = typeof result === 'object' && result !== null && 'error' in result
+          && typeof result.error === 'string'
+          ? result.error
+          : 'Unable to save the clinic location.';
+        throw new Error(message);
+      }
+
+      setClinics((previousClinics) => previousClinics.map((clinic) =>
+        clinic.id === currentClinic.id
+          ? {
+            ...clinic,
+            location_latitude: location.latitude,
+            location_longitude: location.longitude,
+          }
+          : clinic
+      ));
+      setClinicLocationMessage('Clinic location saved. The device must be physically at the clinic when setting this location.');
+    } catch (error: unknown) {
+      setClinicLocationError(getErrorMessage(error, 'Unable to set the clinic location.'));
+    } finally {
+      setClinicLocationSaving(false);
+    }
+  };
 
   useEffect(() => {
     if (!showClinicQrModal || !clinicBookingUrl) return;
@@ -460,7 +524,7 @@ export default function ReceptionDeskPage() {
 
         const { data: clinics, error: clinicsError } = await supabase
           .from('clinics')
-          .select('id, name, city, address')
+          .select('id, name, city, address, location_latitude, location_longitude')
           .eq('owner_id', session.user.id);
 
         if (clinicsError) throw clinicsError;
@@ -1666,6 +1730,8 @@ export default function ReceptionDeskPage() {
                       onClick={() => {
                         setClinicQrDataUrl('');
                         setClinicQrError('');
+                        setClinicLocationError('');
+                        setClinicLocationMessage('');
                         setShowDoctorProfile(false);
                         setShowClinicQrModal(true);
                       }}
@@ -3001,6 +3067,33 @@ export default function ReceptionDeskPage() {
                 aria-label="Close booking QR dialog"
               >
                 <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mb-4 rounded-xl border border-violet-100 bg-violet-50 p-3 text-left">
+              <p className="text-xs font-bold text-violet-900">
+                {hasClinicLocation ? 'Clinic location is set' : 'Set up on-site QR verification'}
+              </p>
+              <p className="mt-1 text-[11px] leading-5 text-violet-800">
+                Set or update this while physically at the clinic. Patients must allow precise location to book from this QR.
+              </p>
+              {clinicLocationError && (
+                <p role="alert" className="mt-2 text-xs font-semibold text-rose-700">{clinicLocationError}</p>
+              )}
+              {clinicLocationMessage && (
+                <p role="status" className="mt-2 text-xs font-semibold text-emerald-700">{clinicLocationMessage}</p>
+              )}
+              <button
+                type="button"
+                onClick={() => void setClinicLocationFromDevice()}
+                disabled={clinicLocationSaving || !currentClinic}
+                className="mt-3 w-full rounded-lg bg-violet-700 px-3 py-2 text-xs font-bold text-white hover:bg-violet-800 disabled:opacity-60"
+              >
+                {clinicLocationSaving
+                  ? 'Reading device location...'
+                  : hasClinicLocation
+                    ? 'Update clinic location from this device'
+                    : 'Set clinic location from this device'}
               </button>
             </div>
 
