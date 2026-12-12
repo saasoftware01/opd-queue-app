@@ -6,6 +6,10 @@ import {
   SELF_SERVICE_DAILY_LIMIT_MESSAGE,
 } from '@/lib/opd-booking-limits';
 import { authenticatePatientRequest, isPatientAuthFailure } from '@/lib/server/patient-auth';
+import {
+  isWithinClinicGeofence,
+  MAX_GEOFENCE_ACCURACY_METERS,
+} from '@/lib/clinic-geofence';
 import { getRazorpayConfiguration, razorpayRequest } from '@/lib/server/razorpay';
 import {
   getPatientWhatsAppPhone,
@@ -21,6 +25,9 @@ interface BookingOrderPayload {
   phone_number?: unknown;
   patient_age?: unknown;
   patient_gender?: unknown;
+  location_latitude?: unknown;
+  location_longitude?: unknown;
+  location_accuracy?: unknown;
 }
 
 interface RazorpayOrder {
@@ -92,6 +99,9 @@ export async function POST(request: Request) {
     phone_number,
     patient_age,
     patient_gender,
+    location_latitude,
+    location_longitude,
+    location_accuracy,
   } = requestBody as BookingOrderPayload;
   const patientName = typeof patient_name === 'string' ? patient_name.trim() : '';
   const phoneNumber = typeof phone_number === 'string' ? phone_number.replace(/\D/g, '') : '';
@@ -178,7 +188,7 @@ export async function POST(request: Request) {
 
     const { data: clinic, error: clinicError } = await auth.admin
       .from('clinics')
-      .select('id, name, is_listed')
+      .select('id, name, is_listed, location_latitude, location_longitude')
       .eq('id', doctor.clinic_id)
       .maybeSingle();
 
@@ -188,6 +198,45 @@ export async function POST(request: Request) {
     }
     if (!clinic || clinic.is_listed === false) {
       return Response.json({ error: 'This clinic is not available for online booking.' }, { status: 400 });
+    }
+    if (bookingSource === 'clinic_qr_walkin') {
+      if (
+        typeof location_latitude !== 'number'
+        || !Number.isFinite(location_latitude)
+        || location_latitude < -90
+        || location_latitude > 90
+        || typeof location_longitude !== 'number'
+        || !Number.isFinite(location_longitude)
+        || location_longitude < -180
+        || location_longitude > 180
+        || typeof location_accuracy !== 'number'
+        || !Number.isFinite(location_accuracy)
+        || location_accuracy <= 0
+        || location_accuracy > MAX_GEOFENCE_ACCURACY_METERS
+      ) {
+        return Response.json({
+          error: 'Enable precise location and scan the active clinic QR at reception, or book online.',
+        }, { status: 409 });
+      }
+      if (
+        typeof clinic.location_latitude !== 'number'
+        || typeof clinic.location_longitude !== 'number'
+      ) {
+        return Response.json({
+          error: 'This clinic has not set up QR walk-in location verification yet. Please ask reception or book online.',
+        }, { status: 409 });
+      }
+      if (!isWithinClinicGeofence(
+        location_latitude,
+        location_longitude,
+        location_accuracy,
+        clinic.location_latitude,
+        clinic.location_longitude
+      )) {
+        return Response.json({
+          error: 'You must be at the clinic to use its walk-in QR. Scan the active QR at reception or book online.',
+        }, { status: 409 });
+      }
     }
 
     const { data: existingTicket, error: activeTicketError } = await auth.admin
