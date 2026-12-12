@@ -10,6 +10,18 @@ A modern Next.js and Supabase application designed to solve Doctor's OPD (Outpat
 - **Patient Call Alerts**: Reception chime when a token is called, with optional silent push notifications to the patient's device.
 - **Clinic Booking QR**: Reception can generate and download one QR code that opens the clinic's doctor directory for online token booking.
 
+## TV token display
+
+From the reception desk, select the doctor and shift, then choose **TV Display**.
+The screen opens in a new tab and shows the token currently being consulted and the
+next five waiting tokens. It refreshes automatically every five seconds and has a
+fullscreen button. Open that tab in a smart TV browser, or connect a computer to the
+TV with HDMI. The TV/computer must have internet access to the deployed app.
+
+The display API returns token codes and doctor/room details only; it does not return
+patient names or phone numbers. It uses the server-only `SUPABASE_SERVICE_ROLE_KEY`
+to read the queue, so keep that key out of browser-exposed environment variables.
+
 ## Patient Call Alerts Setup
 
 Apply the Supabase migration in `supabase/migrations/20261108000200_add_patient_call_alerts.sql`.
