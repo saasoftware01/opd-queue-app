@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import Image from 'next/image';
+import Link from 'next/link';
 import { useSearchParams, useRouter, usePathname } from 'next/navigation';
 import { supabase } from '@/lib/supabase/client';
 import QRCode from 'qrcode';
@@ -35,6 +36,8 @@ import {
   ChevronLeft,
   ChevronRight,
   MapPin,
+  Pencil,
+  Tv,
 } from 'lucide-react';
 import { Department, Doctor, DoctorSlot } from '@/lib/types';
 import { getClinicDateRange, getClinicDateString, getClinicDayRange } from '@/lib/clinic-day';
@@ -179,6 +182,12 @@ export default function ReceptionDeskPage() {
   const [historyError, setHistoryError] = useState('');
   const [historyPdfLoading, setHistoryPdfLoading] = useState(false);
   const [historyExportError, setHistoryExportError] = useState('');
+  const [historyEditTicket, setHistoryEditTicket] = useState<QueueTicket | null>(null);
+  const [historyEditPatientName, setHistoryEditPatientName] = useState('');
+  const [historyEditPatientAge, setHistoryEditPatientAge] = useState('');
+  const [historyEditPaidAmount, setHistoryEditPaidAmount] = useState('');
+  const [historyEditError, setHistoryEditError] = useState('');
+  const [historyEditSaving, setHistoryEditSaving] = useState(false);
   const [showCompleteModal, setShowCompleteModal] = useState(false);
   const [completionPaidAmount, setCompletionPaidAmount] = useState('');
   const [completionPaymentMode, setCompletionPaymentMode] = useState<'CASH' | 'UPI' | 'CARD' | 'OTHER' | 'NONE'>('CASH');
@@ -897,6 +906,91 @@ export default function ReceptionDeskPage() {
     }
   };
 
+  const openHistoryEdit = (ticket: QueueTicket) => {
+    setHistoryEditTicket(ticket);
+    setHistoryEditPatientName(ticket.patient_name);
+    setHistoryEditPatientAge(ticket.patient_age?.toString() ?? '');
+    setHistoryEditPaidAmount(ticket.paid_amount?.toString() ?? '');
+    setHistoryEditError('');
+  };
+
+  const handleUpdateHistoryTicket = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!historyEditTicket || !currentDoctor) return;
+
+    const patientName = historyEditPatientName.trim();
+    if (!patientName) {
+      setHistoryEditError('Patient name is required.');
+      return;
+    }
+
+    const ageInput = historyEditPatientAge.trim();
+    const patientAge = ageInput ? Number(ageInput) : null;
+    if (patientAge !== null && (!Number.isInteger(patientAge) || patientAge < 0 || patientAge > 120)) {
+      setHistoryEditError('Enter a valid patient age between 0 and 120, or leave it blank.');
+      return;
+    }
+
+    const amountInput = historyEditPaidAmount.trim();
+    if (amountInput && !/^\d+(?:\.\d{1,2})?$/.test(amountInput)) {
+      setHistoryEditError('Enter a valid amount paid with up to two decimal places.');
+      return;
+    }
+    const paidAmount = amountInput ? Number(amountInput) : null;
+    if (paidAmount !== null && (!Number.isFinite(paidAmount) || paidAmount < 0 || paidAmount > 99999999.99)) {
+      setHistoryEditError('Enter a valid amount paid between ₹0 and ₹99,999,999.99.');
+      return;
+    }
+
+    const paymentMode = paidAmount === null
+      ? null
+      : paidAmount === 0
+        ? 'NONE'
+        : historyEditTicket.payment_mode && historyEditTicket.payment_mode !== 'NONE'
+          ? historyEditTicket.payment_mode
+          : historyEditTicket.notes?.toUpperCase().includes('[UPI]')
+            ? 'UPI'
+            : 'CASH';
+
+    setHistoryEditSaving(true);
+    setHistoryEditError('');
+    try {
+      const { error } = await supabase
+        .from('tickets')
+        .update({
+          patient_name: patientName,
+          patient_age: patientAge,
+          paid_amount: paidAmount,
+          payment_mode: paymentMode,
+        })
+        .eq('id', historyEditTicket.id)
+        .eq('doctor_id', currentDoctor.id)
+        .eq('department_id', currentDoctor.department_id)
+        .select('id')
+        .single();
+
+      if (error) throw error;
+
+      setHistoryTickets((tickets) => tickets.map((ticket) => (
+        ticket.id === historyEditTicket.id
+          ? {
+              ...ticket,
+              patient_name: patientName,
+              patient_age: patientAge ?? undefined,
+              paid_amount: paidAmount,
+              payment_mode: paymentMode,
+            }
+          : ticket
+      )));
+      setHistoryEditTicket(null);
+      setSuccessMsg(`History updated for token ${historyEditTicket.token_code}.`);
+    } catch (error: unknown) {
+      setHistoryEditError(getErrorMessage(error, 'Failed to update patient history.'));
+    } finally {
+      setHistoryEditSaving(false);
+    }
+  };
+
   // ACTION 3: Skip / Put on Hold
   const handleSkipOrHold = async () => {
     if (!currentPatient || !currentDoctor) return;
@@ -1593,6 +1687,32 @@ export default function ReceptionDeskPage() {
                       </span>
                       <span>Edit doctor profile</span>
                     </button>
+                    {currentSlot ? (
+                      <Link
+                        href={`/tv?doctor_id=${currentDoctor.id}&slot_id=${currentSlot.id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => setShowDoctorProfile(false)}
+                        className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-slate-600 transition-colors hover:bg-cyan-50 hover:text-cyan-700"
+                      >
+                        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-cyan-50 text-cyan-600">
+                          <Tv className="h-4 w-4" />
+                        </span>
+                        <span>TV Display</span>
+                      </Link>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        title="Select a doctor shift to open the TV display"
+                        className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-slate-600 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-cyan-50 text-cyan-600">
+                          <Tv className="h-4 w-4" />
+                        </span>
+                        <span>TV Display</span>
+                      </button>
+                    )}
                     <div className="my-1 border-t border-slate-100" />
                     <button
                       type="button"
@@ -2301,16 +2421,17 @@ export default function ReceptionDeskPage() {
                   <th className="px-4 py-3 text-left text-[10px] font-bold uppercase text-slate-500">Method</th>
                   <th className="px-4 py-3 text-left text-[10px] font-bold uppercase text-slate-500">Booking time</th>
                   <th className="px-4 py-3 text-left text-[10px] font-bold uppercase text-slate-500">Completed time</th>
+                  <th className="px-4 py-3 text-right text-[10px] font-bold uppercase text-slate-500">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {isHistoryRangeInvalid ? (
-                  <tr><td colSpan={10} className="py-10 text-center text-xs text-rose-600">Choose a valid date range to view token outcomes.</td></tr>
+                  <tr><td colSpan={11} className="py-10 text-center text-xs text-rose-600">Choose a valid date range to view token outcomes.</td></tr>
                 ) : historyLoading ? (
-                  <tr><td colSpan={10} className="py-10 text-center text-xs font-semibold text-slate-400">Loading token history...</td></tr>
+                  <tr><td colSpan={11} className="py-10 text-center text-xs font-semibold text-slate-400">Loading token history...</td></tr>
                 ) : shiftFilteredHistoryTickets.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="py-10 text-center text-xs text-slate-400">
+                    <td colSpan={11} className="py-10 text-center text-xs text-slate-400">
                       {historyShiftFilter !== 'all' && historyShiftCounts[historyShiftFilter] === 0
                         ? `No ${historyShiftFilter === 'morning' ? 'Morning' : 'Evening'} tokens recorded for ${historyStartDate === historyEndDate ? 'this date' : 'this date range'}.`
                         : 'No token outcomes match this date and filter.'}
@@ -2366,6 +2487,17 @@ export default function ReceptionDeskPage() {
                       <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600">
                         {ticket.completed_at ? new Date(ticket.completed_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'}
                       </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => openHistoryEdit(ticket)}
+                          aria-label={`Edit history for token ${ticket.token_code}`}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 px-2.5 py-1.5 text-[11px] font-bold text-blue-700 hover:bg-blue-50"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          Edit
+                        </button>
+                      </td>
                     </tr>
                   );
                 })}
@@ -2403,6 +2535,93 @@ export default function ReceptionDeskPage() {
         )}
 
       </main>
+
+      {historyEditTicket && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-history-title"
+        >
+          <form
+            onSubmit={(event) => void handleUpdateHistoryTicket(event)}
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+          >
+            <div className="mb-5 border-b border-slate-100 pb-4">
+              <span className="text-[10px] font-bold uppercase tracking-widest text-blue-600">Token {historyEditTicket.token_code}</span>
+              <h3 id="edit-history-title" className="mt-1 text-lg font-black text-slate-900">Edit patient history</h3>
+            </div>
+
+            <div className="space-y-4">
+              <label className="block">
+                <span className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-700">Patient name</span>
+                <input
+                  type="text"
+                  required
+                  value={historyEditPatientName}
+                  onChange={(event) => setHistoryEditPatientName(event.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                />
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-700">Age</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="120"
+                  step="1"
+                  value={historyEditPatientAge}
+                  onChange={(event) => setHistoryEditPatientAge(event.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                />
+                <span className="mt-1 block text-[11px] text-slate-400">Leave blank if the age is not known.</span>
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-700">Amount paid (₹)</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="99999999.99"
+                  step="0.01"
+                  value={historyEditPaidAmount}
+                  onChange={(event) => setHistoryEditPaidAmount(event.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                />
+                <span className="mt-1 block text-[11px] text-slate-400">Leave blank if unrecorded, or enter 0 if no payment was collected.</span>
+              </label>
+            </div>
+
+            {historyEditError && (
+              <p role="alert" className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
+                {historyEditError}
+              </p>
+            )}
+
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={historyEditSaving}
+                onClick={() => {
+                  setHistoryEditTicket(null);
+                  setHistoryEditError('');
+                }}
+                className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={historyEditSaving}
+                className="rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50"
+              >
+                {historyEditSaving ? 'Saving...' : 'Save changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {showCompleteModal && currentPatient && (
         <div
