@@ -61,6 +61,12 @@ async function updatePlatformSettings(request: Request) {
   ) {
     return Response.json({ success: false, error: 'Valid platform settings are required.' }, { status: 400 });
   }
+  if (is_globally_free === enforce_referral_system) {
+    return Response.json({
+      success: false,
+      error: 'Choose either Global Free Mode or Referral Rewards.',
+    }, { status: 400 });
+  }
 
   try {
     const { data: currentSettings, error: lookupError } = await auth.admin

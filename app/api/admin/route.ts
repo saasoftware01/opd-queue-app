@@ -104,6 +104,20 @@ export async function GET(request: Request) {
       return Response.json({ clinics: clinicRecords });
     }
 
+    if (view === 'patients') {
+      const { data: patients, error } = await auth.admin
+        .from('patients')
+        .select('id, full_name, phone, email, account_status')
+        .order('full_name');
+
+      if (error) {
+        console.error('Patient account list query failed:', error);
+        return Response.json({ error: 'Unable to load patient accounts.' }, { status: 500 });
+      }
+
+      return Response.json({ patients: patients || [] });
+    }
+
     if (view === 'tickets') {
       const tokenNumber = url.searchParams.get('q')?.trim().toUpperCase() || '';
       if (!tokenNumber || tokenNumber.length > 50) {

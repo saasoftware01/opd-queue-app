@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock3,
+  Trash2,
   IndianRupee,
   KeyRound,
   LayoutDashboard,
@@ -26,8 +27,9 @@ import {
 import { supabase } from '@/lib/supabase/client';
 import PasswordInput from '@/app/components/PasswordInput';
 
-type AdminView = 'overview' | 'clinics' | 'tickets' | 'audit';
+type AdminView = 'overview' | 'clinics' | 'patients' | 'tickets' | 'audit';
 type DirectoryEntity = 'clinic' | 'doctor';
+type AccountEntity = 'clinic' | 'patient';
 
 interface AdminAuditRecord {
   id: string;
@@ -65,6 +67,20 @@ interface AdminClinic {
   doctors: AdminDoctor[];
 }
 
+interface AdminPatient {
+  id: string;
+  full_name: string | null;
+  phone: string | null;
+  email: string | null;
+  account_status: string;
+}
+
+interface AccountToDelete {
+  entity: AccountEntity;
+  id: string;
+  name: string;
+}
+
 interface AdminTicket {
   id: string;
   token_code: string;
@@ -85,6 +101,7 @@ interface AdminOverview {
 const navigation: { id: AdminView; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'clinics', label: 'Clinics & fees', icon: Building2 },
+  { id: 'patients', label: 'Patients', icon: Users },
   { id: 'tickets', label: 'Token lookup', icon: Search },
   { id: 'audit', label: 'Audit log', icon: ClipboardList },
 ];
@@ -109,19 +126,24 @@ export default function AdminPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
+  const [successMessage, setSuccessMessage] = useState('');
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [recentActivity, setRecentActivity] = useState<AdminAuditRecord[]>([]);
   const [clinics, setClinics] = useState<AdminClinic[]>([]);
+  const [patients, setPatients] = useState<AdminPatient[]>([]);
   const [audit, setAudit] = useState<AdminAuditRecord[]>([]);
   const [tickets, setTickets] = useState<AdminTicket[]>([]);
   const [tokenQuery, setTokenQuery] = useState('');
   const [searchedToken, setSearchedToken] = useState('');
   const [clinicFilter, setClinicFilter] = useState('');
   const [pendingUpdate, setPendingUpdate] = useState('');
+  const [accountToDelete, setAccountToDelete] = useState<AccountToDelete | null>(null);
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   async function loadView(view: AdminView, accessToken: string, query?: string) {
     if (view === 'tickets' && !query?.trim()) {
       setErrorMessage('');
+      setSuccessMessage('');
       setTickets([]);
       setSearchedToken('');
       setActiveView(view);
@@ -130,6 +152,7 @@ export default function AdminPage() {
 
     setLoadingView(true);
     setErrorMessage('');
+    setSuccessMessage('');
     try {
       const params = new URLSearchParams({ view });
       if (view === 'tickets' && query) params.set('q', query);
@@ -152,6 +175,8 @@ export default function AdminPage() {
         setRecentActivity(result.recentActivity || []);
       } else if (view === 'clinics') {
         setClinics(result.clinics || []);
+      } else if (view === 'patients') {
+        setPatients(result.patients || []);
       } else if (view === 'tickets') {
         setTickets(result.tickets || []);
         setSearchedToken(query || '');
@@ -223,9 +248,12 @@ export default function AdminPage() {
     setAdminAuthorized(false);
     setOverview(null);
     setClinics([]);
+    setPatients([]);
     setAudit([]);
     setTickets([]);
+    setAccountToDelete(null);
     setErrorMessage('');
+    setSuccessMessage('');
   }
 
   async function handleTokenSearch(event: FormEvent<HTMLFormElement>) {
@@ -243,6 +271,7 @@ export default function AdminPage() {
     if (!session) return;
     setPendingUpdate(`${entity}:${id}`);
     setErrorMessage('');
+    setSuccessMessage('');
     try {
       const response = await fetch('/api/admin', {
         method: 'PATCH',
@@ -266,6 +295,7 @@ export default function AdminPage() {
     if (!session) return;
     setPendingUpdate(`fee:${id}`);
     setErrorMessage('');
+    setSuccessMessage('');
     try {
       const response = await fetch('/api/admin/clinics/fees', {
         method: 'POST',
@@ -287,6 +317,38 @@ export default function AdminPage() {
       setErrorMessage(error instanceof Error ? error.message : 'Unable to update the clinic booking fee.');
     } finally {
       setPendingUpdate('');
+    }
+  }
+
+  async function deleteAccount() {
+    if (!session || !accountToDelete) return;
+    const deletedAccount = accountToDelete;
+    setDeletingAccount(true);
+    setErrorMessage('');
+    setSuccessMessage('');
+    try {
+      const response = await fetch('/api/admin/accounts', {
+        method: 'DELETE',
+        headers: {
+          authorization: `Bearer ${session.access_token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ entity: deletedAccount.entity, id: deletedAccount.id }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to delete this account.');
+
+      setAccountToDelete(null);
+      await loadView(activeView, session.access_token);
+      setSuccessMessage(
+        deletedAccount.entity === 'clinic'
+          ? `${deletedAccount.name} account, owner's login, and associated clinic data were permanently deleted.`
+          : `Patient account for ${deletedAccount.name} and its associated bookings and payment records were permanently deleted.`
+      );
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Unable to delete this account.');
+    } finally {
+      setDeletingAccount(false);
     }
   }
 
@@ -416,6 +478,25 @@ export default function AdminPage() {
 
         <section className="min-w-0">
           {errorMessage && <div className="mb-5"><ErrorBanner message={errorMessage} /></div>}
+          {successMessage && (
+            <div
+              role="status"
+              className="mb-5 flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
+            >
+              <div className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                <p>{successMessage}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSuccessMessage('')}
+                aria-label="Dismiss success message"
+                className="shrink-0 font-semibold text-emerald-800 hover:text-emerald-950"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {loadingView && (
             <div className="mb-5 flex items-center gap-2 text-sm text-slate-500" role="status">
               <LoaderCircle className="h-4 w-4 animate-spin" /> Loading admin data…
@@ -493,6 +574,17 @@ export default function AdminPage() {
                       disabled={pendingUpdate === `clinic:${clinic.id}`}
                       onClick={() => void updateDirectoryListing('clinic', clinic.id, !clinic.is_listed)}
                     />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSuccessMessage('');
+                        setAccountToDelete({ entity: 'clinic', id: clinic.id, name: clinic.name });
+                      }}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-500"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      Delete account
+                    </button>
                   </div>
                   <div className="px-5 py-4">
                     {clinic.is_listed === false && (
@@ -534,6 +626,50 @@ export default function AdminPage() {
                   </div>
                 </article>
               ))}
+            </div>
+          )}
+
+          {activeView === 'patients' && (
+            <div className="space-y-5">
+              <div>
+                <p className="text-sm font-semibold text-blue-700">Account management</p>
+                <h2 className="mt-1 text-2xl font-bold tracking-tight">Patient accounts</h2>
+                <p className="mt-1 text-sm text-slate-500">Manage registered patient accounts and their associated records.</p>
+              </div>
+              {patients.length === 0 ? (
+                <EmptyState message="No patient accounts found." />
+              ) : (
+                <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                  <ul className="divide-y divide-slate-100">
+                    {patients.map((patient) => (
+                      <li key={patient.id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900">{patient.full_name || 'Unnamed patient'}</p>
+                          <p className="mt-1 break-all text-sm text-slate-500">
+                            {[patient.email, patient.phone].filter(Boolean).join(' · ') || 'No contact details'}
+                          </p>
+                          <p className="mt-1 text-xs capitalize text-slate-400">{statusLabel(patient.account_status)}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSuccessMessage('');
+                            setAccountToDelete({
+                              entity: 'patient',
+                              id: patient.id,
+                              name: patient.full_name || 'this patient',
+                            });
+                          }}
+                          className="inline-flex shrink-0 items-center justify-center gap-2 self-start rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-700 transition hover:border-rose-300 hover:bg-rose-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-500 sm:self-auto"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                          Delete account
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
             </div>
           )}
 
@@ -597,6 +733,56 @@ export default function AdminPage() {
           )}
         </section>
       </div>
+      {accountToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-account-title"
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"
+          >
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-rose-100 text-rose-700">
+              <Trash2 className="h-5 w-5" />
+            </div>
+            <h2 id="delete-account-title" className="mt-4 text-lg font-bold text-slate-900">
+              Delete {accountToDelete.entity === 'clinic' ? 'clinic' : 'patient'} account?
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-slate-600">
+              {accountToDelete.entity === 'clinic'
+                ? `This permanently deletes ${accountToDelete.name}, all clinics and records owned by this account, and the owner's login. The owner will need to register again.`
+                : `This permanently deletes ${accountToDelete.name}'s account, bookings, and payment records. They will need to register again.`}
+              {' '}This action cannot be undone.
+            </p>
+            {errorMessage && (
+              <div className="mt-4">
+                <ErrorBanner message={errorMessage} />
+              </div>
+            )}
+            <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setAccountToDelete(null);
+                  setErrorMessage('');
+                }}
+                disabled={deletingAccount}
+                className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void deleteAccount()}
+                disabled={deletingAccount}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {deletingAccount && <LoaderCircle className="h-4 w-4 animate-spin" />}
+                {deletingAccount ? 'Deleting…' : 'Confirm deletion'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </main>
   );
 }
@@ -715,7 +901,7 @@ function PlatformSettingsCard({ accessToken }: { accessToken: string }) {
       <div className="mb-5">
         <p className="text-sm font-semibold text-blue-700">Platform controls</p>
         <h3 className="mt-1 text-lg font-bold">Global pricing & referrals</h3>
-        <p className="mt-1 text-sm text-slate-500">Manage free booking mode, the standard platform fee, and referral enforcement.</p>
+        <p className="mt-1 text-sm text-slate-500">Choose one platform mode. Referral rewards are disabled while global free mode is active.</p>
       </div>
 
       {toast && (
@@ -753,20 +939,47 @@ function PlatformSettingsCard({ accessToken }: { accessToken: string }) {
         </div>
       ) : settings ? (
         <form onSubmit={handleSave} className="space-y-4">
-          <label className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 p-4">
-            <span>
-              <span className="block text-sm font-semibold text-slate-800">Global Free Mode</span>
-              <span className="mt-1 block text-xs text-slate-500">Make bookings free across the platform.</span>
-            </span>
-            <input
-              type="checkbox"
-              role="switch"
-              checked={settings.is_globally_free}
-              onChange={(event) => setSettings({ ...settings, is_globally_free: event.target.checked })}
-              disabled={saving}
-              className="h-5 w-5 shrink-0 accent-blue-600"
-            />
-          </label>
+          <fieldset className="space-y-3">
+            <legend className="mb-2 text-sm font-semibold text-slate-800">Platform mode</legend>
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-4 has-[:checked]:border-blue-400 has-[:checked]:bg-blue-50">
+              <input
+                type="radio"
+                name="platform-mode"
+                value="global-free"
+                checked={settings.is_globally_free}
+                onChange={() => setSettings({
+                  ...settings,
+                  is_globally_free: true,
+                  enforce_referral_system: false,
+                })}
+                disabled={saving}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-blue-600"
+              />
+              <span>
+                <span className="block text-sm font-semibold text-slate-800">Global Free Mode</span>
+                <span className="mt-1 block text-xs text-slate-500">Bookings are free across the platform. Referral codes and rewards are disabled.</span>
+              </span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-4 has-[:checked]:border-blue-400 has-[:checked]:bg-blue-50">
+              <input
+                type="radio"
+                name="platform-mode"
+                value="referral-rewards"
+                checked={!settings.is_globally_free}
+                onChange={() => setSettings({
+                  ...settings,
+                  is_globally_free: false,
+                  enforce_referral_system: true,
+                })}
+                disabled={saving}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-blue-600"
+              />
+              <span>
+                <span className="block text-sm font-semibold text-slate-800">Referral Rewards</span>
+                <span className="mt-1 block text-xs text-slate-500">Patients can share referral codes and use earned free tokens. The standard platform fee applies when they have no free tokens.</span>
+              </span>
+            </label>
+          </fieldset>
 
           <label className="block">
             <span className="mb-1.5 block text-sm font-semibold text-slate-800">Standard Platform Fee</span>
@@ -785,21 +998,6 @@ function PlatformSettingsCard({ accessToken }: { accessToken: string }) {
               />
             </span>
             <span className="mt-1 block text-xs text-slate-500">Applied when global free mode is off.</span>
-          </label>
-
-          <label className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 p-4">
-            <span>
-              <span className="block text-sm font-semibold text-slate-800">Referral Rewards</span>
-              <span className="mt-1 block text-xs text-slate-500">Reward referrals when a valid code is provided at signup. Referral codes are optional.</span>
-            </span>
-            <input
-              type="checkbox"
-              role="switch"
-              checked={settings.enforce_referral_system}
-              onChange={(event) => setSettings({ ...settings, enforce_referral_system: event.target.checked })}
-              disabled={saving}
-              className="h-5 w-5 shrink-0 accent-blue-600"
-            />
           </label>
 
           <div className="flex justify-end">
