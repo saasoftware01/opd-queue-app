@@ -37,6 +37,7 @@ import {
   ChevronRight,
   MapPin,
   Pencil,
+  Settings,
   Tv,
 } from 'lucide-react';
 import { Department, Doctor, DoctorSlot } from '@/lib/types';
@@ -204,6 +205,7 @@ export default function ReceptionDeskPage() {
   const [showLogoutModal, setShowLogoutModal] = useState<boolean>(false);
   const [showDoctorProfile, setShowDoctorProfile] = useState(false);
   const [showDoctorEdit, setShowDoctorEdit] = useState(false);
+  const [clinicName, setClinicName] = useState('');
   const [clinicCity, setClinicCity] = useState('');
   const [clinicAddress, setClinicAddress] = useState('');
   const [doctorEditName, setDoctorEditName] = useState('');
@@ -220,6 +222,7 @@ export default function ReceptionDeskPage() {
   const [successMsg, setSuccessMsg] = useState<string>('');
   const [queueRealtimePaused, setQueueRealtimePaused] = useState(false);
   const [showClinicQrModal, setShowClinicQrModal] = useState(false);
+  const [showClinicSettingsModal, setShowClinicSettingsModal] = useState(false);
   const [clinicQrDataUrl, setClinicQrDataUrl] = useState('');
   const [clinicQrError, setClinicQrError] = useState('');
   const [clinicLocationSaving, setClinicLocationSaving] = useState(false);
@@ -1298,6 +1301,7 @@ export default function ReceptionDeskPage() {
     setDoctorEditName(currentDoctor.name || '');
     setDoctorEditRoom(currentDoctor.room_number || '');
     setDoctorEditFee(String(currentDoctor.consultation_fee ?? 500));
+    setClinicName(currentClinic?.name || '');
     setClinicCity(currentClinic?.city || '');
     setClinicAddress(currentClinic?.address || '');
     setDoctorEditError('');
@@ -1306,6 +1310,7 @@ export default function ReceptionDeskPage() {
     setNewHolidayDates(currentDoctor.opd_holiday_dates || []);
     setNewHolidayDate('');
     setShowDoctorProfile(false);
+    setShowClinicSettingsModal(false);
 
     const { data: authData, error: authError } = await supabase.auth.getUser();
     if (authError) {
@@ -1328,12 +1333,17 @@ export default function ReceptionDeskPage() {
     const name = doctorEditName.trim();
     const roomNumber = doctorEditRoom.trim();
     const fee = Number(doctorEditFee);
+    const clinicNameValue = clinicName.trim();
     if (!name) {
       setDoctorEditError('Doctor name is required.');
       return;
     }
     if (!roomNumber) {
       setDoctorEditError('Room number is required.');
+      return;
+    }
+    if (currentClinic && !clinicNameValue) {
+      setDoctorEditError('Clinic name is required.');
       return;
     }
     const city = currentClinic ? getCanonicalIndianCity(clinicCity) : null;
@@ -1413,23 +1423,42 @@ export default function ReceptionDeskPage() {
         try {
           const { error: clinicError } = await supabase
             .from('clinics')
-            .update({ city, address })
+            .update({ name: clinicNameValue, city, address })
             .eq('id', currentClinic.id);
           if (clinicError) throw clinicError;
         } catch (clinicError: unknown) {
           setDoctorEditError(
-            `Doctor profile was saved, but the clinic address could not be updated: ${getErrorMessage(clinicError, 'Unknown error')}`
+            `Doctor profile was saved, but clinic details could not be updated: ${getErrorMessage(clinicError, 'Unknown error')}`
           );
           return;
         }
 
         setClinics((previousClinics) => previousClinics.map((clinic) =>
-          clinic.id === currentClinic.id ? { ...clinic, city, address } : clinic
+          clinic.id === currentClinic.id
+            ? { ...clinic, name: clinicNameValue, city, address }
+            : clinic
+        ));
+
+        const { error: doctorClinicNameError } = await supabase
+          .from('doctors')
+          .update({ clinic_name: clinicNameValue })
+          .eq('clinic_id', currentClinic.id);
+        if (doctorClinicNameError) {
+          setDoctorEditError(
+            `Clinic details were saved, but doctor clinic names could not be synchronized: ${getErrorMessage(doctorClinicNameError, 'Unknown error')}`
+          );
+          return;
+        }
+
+        setDoctors((previousDoctors) => previousDoctors.map((doctor) =>
+          doctor.clinic_id === currentClinic.id || doctor.id === currentDoctor.id
+            ? { ...doctor, clinic_name: clinicNameValue }
+            : doctor
         ));
       }
 
       setShowDoctorEdit(false);
-      setSuccessMsg('Doctor profile, clinic address, and OPD schedule updated successfully.');
+      setSuccessMsg('Doctor profile, clinic details, and OPD schedule updated successfully.');
     } catch (error: unknown) {
       setDoctorEditError(getErrorMessage(error, 'Failed to update doctor profile.'));
     } finally {
@@ -1703,14 +1732,30 @@ export default function ReceptionDeskPage() {
                   }}
                 >
                   <div className="border-b border-blue-100 bg-blue-50 px-4 py-4 text-slate-900">
-                    <div className="flex items-start gap-3">
-                      <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-sm">
-                        <UserRound className="h-6 w-6" />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <p className="whitespace-normal break-words text-sm font-black">{currentDoctor.name}</p>
-                        <p className="truncate text-[11px] text-slate-500">{currentDoctor.clinic_name || 'Clinic'} · Room {currentDoctor.room_number}</p>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-sm">
+                          <UserRound className="h-6 w-6" />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="whitespace-normal break-words text-sm font-black">{currentDoctor.name}</p>
+                          <p className="truncate text-[11px] text-slate-500">{currentDoctor.clinic_name || 'Clinic'} · Room {currentDoctor.room_number}</p>
+                        </div>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClinicLocationError('');
+                          setClinicLocationMessage('');
+                          setShowDoctorProfile(false);
+                          setShowClinicSettingsModal(true);
+                        }}
+                        aria-label="Open clinic settings"
+                        title="Clinic Settings"
+                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-blue-200 text-blue-700 transition hover:border-blue-400 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+                      >
+                        <Settings className="h-4 w-4" />
+                      </button>
                     </div>
                     <p className="mt-3 text-[10px] font-bold uppercase tracking-[0.16em] text-blue-600">Doctor profile</p>
                   </div>
@@ -1730,8 +1775,6 @@ export default function ReceptionDeskPage() {
                       onClick={() => {
                         setClinicQrDataUrl('');
                         setClinicQrError('');
-                        setClinicLocationError('');
-                        setClinicLocationMessage('');
                         setShowDoctorProfile(false);
                         setShowClinicQrModal(true);
                       }}
@@ -1742,16 +1785,6 @@ export default function ReceptionDeskPage() {
                         <QrCode className="h-4 w-4" />
                       </span>
                       <span>Booking QR</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={openDoctorEdit}
-                      className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-slate-600 transition-colors hover:bg-blue-50 hover:text-blue-700"
-                    >
-                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-                        <UserRound className="h-4 w-4" />
-                      </span>
-                      <span>Edit doctor profile</span>
                     </button>
                     {currentSlot ? (
                       <Link
@@ -3043,39 +3076,37 @@ export default function ReceptionDeskPage() {
         </div>
       )}
 
-      {showClinicQrModal && (
+      {showClinicSettingsModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
           <div
-            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-2xl"
+            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
             role="dialog"
             aria-modal="true"
-            aria-labelledby="clinic-qr-title"
+            aria-labelledby="clinic-settings-title"
           >
-            <div className="mb-4 flex items-start justify-between gap-4 text-left">
+            <div className="mb-5 flex items-start justify-between gap-4">
               <div>
-                <h3 id="clinic-qr-title" className="text-lg font-black text-slate-900">
-                  Patient Booking QR
+                <h3 id="clinic-settings-title" className="text-lg font-black text-slate-900">
+                  Clinic Settings
                 </h3>
-                <p className="mt-1 text-xs text-slate-500">
-                  Patients can scan this code to see doctors and book a token at {currentDoctor?.clinic_name || 'your clinic'}.
-                </p>
+                <p className="mt-1 text-xs text-slate-500">Manage location verification for patient QR bookings.</p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowClinicQrModal(false)}
+                onClick={() => setShowClinicSettingsModal(false)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                aria-label="Close booking QR dialog"
+                aria-label="Close clinic settings"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="mb-4 rounded-xl border border-violet-100 bg-violet-50 p-3 text-left">
+            <div className="rounded-xl border border-violet-100 bg-violet-50 p-4">
               <p className="text-xs font-bold text-violet-900">
-                {hasClinicLocation ? 'Clinic location is set' : 'Set up on-site QR verification'}
+                {hasClinicLocation ? 'Clinic location is set' : 'Clinic location is not set'}
               </p>
               <p className="mt-1 text-[11px] leading-5 text-violet-800">
-                Set or update this while physically at the clinic. Patients must allow precise location to book from this QR.
+                Set or update this while physically at the clinic. Patients must allow precise location to book from its QR.
               </p>
               {clinicLocationError && (
                 <p role="alert" className="mt-2 text-xs font-semibold text-rose-700">{clinicLocationError}</p>
@@ -3097,6 +3128,53 @@ export default function ReceptionDeskPage() {
               </button>
             </div>
 
+            <button
+              type="button"
+              onClick={() => void openDoctorEdit()}
+              className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              <UserRound className="h-4 w-4" />
+              Edit doctor profile
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowClinicSettingsModal(false)}
+              className="mt-5 w-full rounded-xl border border-slate-300 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showClinicQrModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <div
+            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-2xl"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="clinic-qr-title"
+          >
+            <div className="mb-4 flex items-start justify-between gap-4 text-left">
+              <div>
+                <h3 id="clinic-qr-title" className="text-lg font-black text-slate-900">
+                  Patient Booking QR
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  Clinic location can be updated in Clinic Settings.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowClinicQrModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                aria-label="Close booking QR dialog"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
             {clinicQrError ? (
               <p role="alert" className="rounded-xl bg-rose-50 p-4 text-sm font-semibold text-rose-700">
                 {clinicQrError}
@@ -3113,7 +3191,6 @@ export default function ReceptionDeskPage() {
                     className="h-64 w-64"
                   />
                 </div>
-                <p className="mt-3 break-all text-[11px] text-slate-400">{clinicBookingUrl}</p>
                 <div className="mt-5 flex gap-2">
                   <button
                     type="button"
@@ -3277,11 +3354,20 @@ export default function ReceptionDeskPage() {
                   <div className="mb-4 flex items-center gap-3">
                     <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-rose-50 text-rose-600"><MapPin className="h-4 w-4" /></span>
                     <div>
-                      <h4 className="text-sm font-extrabold text-slate-900">Clinic address</h4>
-                      <p className="text-xs text-slate-500">Patients use the city to find doctors nearby.</p>
+                      <h4 className="text-sm font-extrabold text-slate-900">Clinic details</h4>
+                      <p className="text-xs text-slate-500">Update the clinic information shown to patients.</p>
                     </div>
                   </div>
                   <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block text-xs font-bold text-slate-700 sm:col-span-2">Clinic name
+                      <input
+                        required
+                        autoComplete="organization"
+                        value={clinicName}
+                        onChange={(event) => setClinicName(event.target.value)}
+                        className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 outline-none transition focus:border-blue-400 focus:bg-white focus:ring-4 focus:ring-blue-100"
+                      />
+                    </label>
                     <label className="block text-xs font-bold text-slate-700">City
                       <IndianCityField
                         id="doctor-profile-clinic-city"

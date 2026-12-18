@@ -698,6 +698,7 @@ function DoctorBookingDirectoryContent() {
   const [patientDeleteError, setPatientDeleteError] = useState('');
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const bookingProfileSourceDoctorRef = useRef<string | null>(null);
+  const qrLocationPromptedUserRef = useRef<string | null>(null);
   const patientAccountProfileUserIdRef = useRef<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [historyTickets, setHistoryTickets] = useState<PatientHistoryTicket[]>([]);
@@ -1118,6 +1119,28 @@ function DoctorBookingDirectoryContent() {
       subscription.unsubscribe();
     };
   }, [applyAuthenticatedUser]);
+
+  const currentUserId = currentUser?.id ?? null;
+  useEffect(() => {
+    if (
+      !authReady
+      || bookingSource !== 'clinic_qr_walkin'
+      || !currentUserId
+      || qrLocationPromptedUserRef.current === currentUserId
+    ) return;
+
+    qrLocationPromptedUserRef.current = currentUserId;
+    let isCurrentRequest = true;
+    void getBrowserLocation().catch((error: unknown) => {
+      if (isCurrentRequest) {
+        setErrorMsg(getErrorMessage(error, 'Enable location access to book from this clinic QR.'));
+      }
+    });
+
+    return () => {
+      isCurrentRequest = false;
+    };
+  }, [authReady, bookingSource, currentUserId]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -3288,24 +3311,27 @@ function DoctorBookingDirectoryContent() {
     }
   };
 
-  const hasFreeToken = globalFreeModeEnabled === true
+  const hasFreeToken = bookingSource === 'clinic_qr_walkin'
+    || globalFreeModeEnabled === true
     || (
       globalFreeModeEnabled === false
       && Boolean(currentUser)
       && !patientAccountProfileLoading
       && (patientAccountProfile?.free_tokens_balance ?? 0) > 0
     );
-  const bookingFeeLabel = globalFreeModeEnabled === true
-    ? 'Free token'
-    : globalFreeModeEnabled === false
-      ? !currentUser
-        ? 'Sign in for fee details'
-        : patientAccountProfileLoading
-          ? 'Checking free tokens'
-          : patientAccountProfile
-            ? hasFreeToken ? 'Free token available' : 'Platform fee'
-            : 'Fee shown at booking'
-      : 'Fee shown at booking';
+  const bookingFeeLabel = bookingSource === 'clinic_qr_walkin'
+    ? 'Free QR booking'
+    : globalFreeModeEnabled === true
+      ? 'Free token'
+      : globalFreeModeEnabled === false
+        ? !currentUser
+          ? 'Sign in for fee details'
+          : patientAccountProfileLoading
+            ? 'Checking free tokens'
+            : patientAccountProfile
+              ? hasFreeToken ? 'Free token available' : 'Platform fee'
+              : 'Fee shown at booking'
+        : 'Fee shown at booking';
   const patientCancellationClosed = Boolean(
     confirmedTicket
     && confirmedTicket.status === 'waiting'

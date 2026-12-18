@@ -81,6 +81,6 @@ export async function GET(request: Request) {
     shiftName: slot.slot_name,
     currentToken: currentTicket?.token_code || null,
     waitingCount: waitingTickets.length,
-    waitingTokens: waitingTickets.slice(0, 5).map((ticket) => ticket.token_code),
+    waitingTokens: waitingTickets.map((ticket) => ticket.token_code),
   });
 }
