@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
 import PasswordInput from '@/app/components/PasswordInput';
+import SuccessToast from '@/app/components/SuccessToast';
 
 type AdminView = 'overview' | 'clinics' | 'patients' | 'audit';
 type DirectoryEntity = 'clinic' | 'doctor';
@@ -497,25 +498,7 @@ export default function AdminPage() {
 
         <section className="min-w-0">
           {errorMessage && <div className="mb-5"><ErrorBanner message={errorMessage} /></div>}
-          {successMessage && (
-            <div
-              role="status"
-              className="mb-5 flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
-            >
-              <div className="flex items-start gap-2">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                <p>{successMessage}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSuccessMessage('')}
-                aria-label="Dismiss success message"
-                className="shrink-0 font-semibold text-emerald-800 hover:text-emerald-950"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
+          <SuccessToast message={successMessage} onDismiss={() => setSuccessMessage('')} />
           {loadingView && (
             <div className="mb-5 flex items-center gap-2 text-sm text-slate-500" role="status">
               <LoaderCircle className="h-4 w-4 animate-spin" /> Loading admin data…

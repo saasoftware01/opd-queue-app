@@ -586,6 +586,11 @@ function getWeekdayForClinicDate(dateValue: string): string {
   return WEEKDAY_NAMES[new Date(Date.UTC(year, month - 1, day)).getUTCDay()];
 }
 
+function formatRoomLabel(roomNumber: string | null | undefined): string {
+  const room = roomNumber?.trim() || '1';
+  return /^room\b/i.test(room) ? room : `Room ${room}`;
+}
+
 function DoctorBookingDirectoryContent() {
   const searchParams = useSearchParams();
   const urlClinicId = searchParams?.get('clinic_id') || null;
@@ -3408,47 +3413,53 @@ function DoctorBookingDirectoryContent() {
       {/* Header Banner */}
       <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-950 text-white shadow-sm backdrop-blur-md">
         <div className="mx-auto max-w-5xl px-4 py-4 sm:px-6 sm:py-5">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-            <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+          <div className="flex items-center justify-between gap-3 sm:gap-4">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-lg shadow-blue-500/25 sm:h-11 sm:w-11">
                 <Stethoscope className="h-6 w-6" />
               </div>
               <div className="min-w-0">
-                <h1 className="truncate text-base font-black tracking-tight sm:text-xl">MediQueue Patient Portal</h1>
-                <p className="truncate text-[10px] text-slate-400 sm:text-xs">
+                <h1 className="truncate text-sm font-black tracking-tight min-[420px]:text-base sm:text-xl">
+                  <span className="min-[420px]:hidden">MediQueue</span>
+                  <span className="hidden min-[420px]:inline">MediQueue Patient Portal</span>
+                </h1>
+                <p className="hidden truncate text-[10px] text-slate-400 min-[420px]:block sm:text-xs">
                   Quick token booking & real-time queue tracker
                 </p>
               </div>
             </div>
 
-            <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto sm:shrink-0 sm:flex-nowrap">
-          <button
-            type="button"
-            onClick={handleBookNewToken}
-            className="min-h-10 min-w-0 basis-[calc(50%-0.25rem)] shrink-0 grow-0 whitespace-nowrap rounded-xl border border-transparent bg-blue-600 px-3 py-2 text-xs font-bold text-white shadow-lg shadow-blue-900/20 transition-all hover:bg-blue-500 hover:shadow-blue-900/30 cursor-pointer sm:min-h-11 sm:basis-auto sm:border-0 sm:px-4 sm:py-2.5 sm:flex-none"
-          >
-            Book New Token
-          </button>
-
-          {currentUser && (
-            <div ref={profileMenuRef} className="relative min-w-0 basis-[calc(50%-0.25rem)] shrink-0 grow-0 sm:basis-auto sm:flex-none">
+            <div className="ml-auto flex shrink-0 items-center gap-2">
               <button
                 type="button"
-                aria-expanded={showProfileMenu}
-                onClick={() => setShowProfileMenu((open) => !open)}
-                className="group flex min-h-10 w-full min-w-0 items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-2 py-2 text-left shadow-lg shadow-black/10 transition-all hover:border-blue-400 hover:bg-slate-800 cursor-pointer sm:min-h-11 sm:w-auto sm:max-w-56 sm:gap-2 sm:px-2.5 sm:py-2.5"
+                onClick={handleBookNewToken}
+                aria-label="Book New Token"
+                className="min-h-10 shrink-0 whitespace-nowrap rounded-xl border border-transparent bg-blue-600 px-2 py-2 text-[10px] font-bold text-white shadow-lg shadow-blue-900/20 transition-all hover:bg-blue-500 hover:shadow-blue-900/30 cursor-pointer sm:min-h-11 sm:border-0 sm:px-4 sm:py-2.5 sm:text-xs"
               >
-                <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-blue-400 to-indigo-500 text-[8px] font-black text-white shadow-inner sm:h-4 sm:w-4 sm:text-[9px]">
-                  {(String(currentUser.user_metadata?.full_name || currentUser.email || 'P').trim().charAt(0) || 'P').toUpperCase()}
-                </span>
-                <span className="min-w-0 max-w-32 truncate text-[10px] font-bold text-white sm:text-xs">
-                  {String(currentUser.user_metadata?.full_name || currentUser.email || 'Patient')}
-                </span>
-                <ChevronDown className={`h-3 w-3 shrink-0 text-slate-400 transition-transform group-hover:text-white sm:h-3.5 sm:w-3.5 ${showProfileMenu ? 'rotate-180' : ''}`} />
+                <span className="min-[420px]:hidden">Book</span>
+                <span className="hidden min-[420px]:inline">Book New Token</span>
               </button>
 
-              {showProfileMenu && (
-                <div className="absolute right-0 top-[calc(100%+0.75rem)] z-40 max-h-[min(80vh,40rem)] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-3xl border border-slate-200 bg-white text-slate-900 shadow-2xl shadow-slate-950/20">
+              {currentUser && (
+                <div ref={profileMenuRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    aria-label="Open profile menu"
+                    aria-expanded={showProfileMenu}
+                    onClick={() => setShowProfileMenu((open) => !open)}
+                    className="group flex min-h-10 min-w-0 items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-2 py-2 text-left shadow-lg shadow-black/10 transition-all hover:border-blue-400 hover:bg-slate-800 cursor-pointer sm:min-h-11 sm:gap-2 sm:px-2.5 sm:py-2.5"
+                  >
+                    <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-blue-400 to-indigo-500 text-[8px] font-black text-white shadow-inner sm:h-4 sm:w-4 sm:text-[9px]">
+                      {(String(currentUser.user_metadata?.full_name || currentUser.email || 'P').trim().charAt(0) || 'P').toUpperCase()}
+                    </span>
+                    <span className="hidden min-w-0 max-w-16 truncate text-[10px] font-bold text-white min-[420px]:block sm:max-w-32 sm:text-xs">
+                      {String(currentUser.user_metadata?.full_name || currentUser.email || 'Patient')}
+                    </span>
+                    <ChevronDown className={`h-3 w-3 shrink-0 text-slate-400 transition-transform group-hover:text-white sm:h-3.5 sm:w-3.5 ${showProfileMenu ? 'rotate-180' : ''}`} />
+                  </button>
+
+                  {showProfileMenu && (
+                    <div className="absolute right-0 top-[calc(100%+0.75rem)] z-40 max-h-[min(80vh,40rem)] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-3xl border border-slate-200 bg-white text-slate-900 shadow-2xl shadow-slate-950/20">
                   <div className="border-b border-slate-800 bg-slate-950 px-4 py-4 text-white">
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex min-w-0 items-start gap-3">
@@ -3598,25 +3609,25 @@ function DoctorBookingDirectoryContent() {
                       <span>{authLoading ? 'Signing out...' : 'Log Out'}</span>
                     </button>
                   </div>
+                    </div>
+                  )}
                 </div>
               )}
-            </div>
-          )}
 
-          {!currentUser && authReady && (
-            <button
-              type="button"
-              onClick={() => {
-                setAuthTab('login');
-                setShowAuthModal(true);
-              }}
-              className="flex min-h-10 min-w-0 basis-[calc(50%-0.25rem)] shrink-0 grow-0 items-center justify-center gap-1.5 rounded-xl border border-blue-500/40 bg-blue-600 px-3 py-2.5 text-xs font-bold text-white transition-colors hover:bg-blue-700 cursor-pointer sm:min-h-11 sm:basis-auto sm:flex-none"
-            >
-              <UserRound className="h-3.5 w-3.5" />
-              Sign In
-            </button>
-          )}
-        </div>
+              {!currentUser && authReady && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab('login');
+                    setShowAuthModal(true);
+                  }}
+                  className="flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-blue-500/40 bg-blue-600 px-2 py-2.5 text-[10px] font-bold text-white transition-colors hover:bg-blue-700 cursor-pointer sm:min-h-11 sm:px-4 sm:text-xs"
+                >
+                  <UserRound className="h-3.5 w-3.5" />
+                  Sign In
+                </button>
+              )}
+            </div>
         </div>
         </div>
       </header>
@@ -4291,24 +4302,9 @@ function DoctorBookingDirectoryContent() {
                       }}
                       className="group relative h-full cursor-pointer overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
                     >
-                    <div className="flex h-full flex-col justify-between p-5">
+                  <div className="flex h-full flex-col p-5">
                     <div>
-                      {/* Top badges */}
-                      <div className="mb-3 flex flex-wrap items-center gap-2">
-                        <span className="inline-flex min-h-7 min-w-0 max-w-full items-center whitespace-normal break-words rounded-full border border-blue-100 bg-blue-50 px-3 py-1 text-[10px] font-extrabold uppercase leading-4 tracking-wide text-blue-700">
-                          {doc.department_name}
-                        </span>
-                        
-                        <span className="inline-flex min-h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-emerald-100 bg-emerald-50 px-3 py-1 text-[10px] font-extrabold leading-4 text-emerald-700">
-                          {hasFreeToken
-                            ? <Ticket className="h-3 w-3 shrink-0" />
-                            : <IndianRupee className="h-3 w-3 shrink-0" />}
-                          <span className="min-w-0 whitespace-normal break-words">{bookingFeeLabel}</span>
-                        </span>
-                      </div>
-
-                      {/* Doctor & Clinic */}
-                      <div className="flex min-h-12 items-center justify-between gap-2">
+                      <div className="flex min-h-12 items-start justify-between gap-2">
                         <div className="flex min-w-0 flex-1 items-center gap-2.5">
                           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-sm">
                             <Stethoscope className="h-6 w-6" />
@@ -4320,84 +4316,68 @@ function DoctorBookingDirectoryContent() {
                             >
                               <span className="line-clamp-2">{doc.name}</span>
                             </h3>
-                            <div
-                              className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] font-medium leading-4 text-slate-600"
-                              title={`${doc.clinic_name} · ${doc.room_number}`}
+                            <p
+                              className="mt-1 truncate text-[11px] font-medium leading-4 text-slate-500"
+                              title={`${doc.department_name} · ${doc.clinic_name} · ${formatRoomLabel(doc.room_number)}`}
                             >
-                              <Building2 className="h-3 w-3 shrink-0 text-blue-500" />
-                              <span className="min-w-0 truncate">{doc.clinic_name} · {doc.room_number}</span>
-                            </div>
-                            {(doc.clinic_city || doc.clinic_address) && (
-                              <div
-                                className="mt-1 flex min-w-0 items-start gap-1 text-[11px] font-medium leading-4 text-slate-500"
-                                title={[doc.clinic_address, doc.clinic_city].filter(Boolean).join(', ')}
-                              >
-                                <MapPin className="h-3 w-3 shrink-0 text-rose-500" />
-                                <span className="min-w-0 flex-1 whitespace-normal break-words">
-                                  {[doc.clinic_address, doc.clinic_city].filter(Boolean).join(', ')}
-                                </span>
-                              </div>
-                            )}
+                              {doc.department_name} · {doc.clinic_name} · {formatRoomLabel(doc.room_number)}
+                            </p>
                           </div>
                         </div>
-                        <span
-                          aria-label={isDoctorOpdActive(doc, currentTime) ? 'OPD Active' : 'OPD Idle'}
-                          className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-extrabold leading-4 ${
-                            isDoctorOpdActive(doc, currentTime)
-                              ? 'border-emerald-100 bg-emerald-50 text-emerald-600'
-                              : 'border-rose-100 bg-rose-50 text-rose-600'
-                          }`}
-                        >
-                          <span className={`h-1.5 w-1.5 rounded-full ${
-                            isDoctorOpdActive(doc, currentTime) ? 'bg-emerald-500' : 'bg-rose-400'
-                          }`} />
-                          {isDoctorOpdActive(doc, currentTime) ? 'ACTIVE' : 'IDLE'}
-                        </span>
-                      </div>
-                      <div className="mt-2 flex min-h-5 items-center gap-1.5 pl-[3.125rem]" aria-label={`Doctor rating ${formatDoctorRating(doc.rating)} out of 5`}>
-                        <div className="flex items-center text-amber-400">
-                          {[1, 2, 3, 4, 5].map((star) => (
-                            <Star
-                              key={star}
-                              className={`h-3.5 w-3.5 ${star <= Math.round(doc.rating) ? 'fill-current' : 'text-slate-200'}`}
-                            />
-                          ))}
+                        <div className="flex shrink-0 flex-col items-end gap-1.5">
+                          <span
+                            aria-label={isDoctorOpdActive(doc, currentTime) ? 'OPD Active' : 'OPD Idle'}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-extrabold leading-4 ${
+                              isDoctorOpdActive(doc, currentTime)
+                                ? 'border-emerald-100 bg-emerald-50 text-emerald-600'
+                                : 'border-rose-100 bg-rose-50 text-rose-600'
+                            }`}
+                          >
+                            <span className={`h-1.5 w-1.5 rounded-full ${
+                              isDoctorOpdActive(doc, currentTime) ? 'bg-emerald-500' : 'bg-rose-400'
+                            }`} />
+                            {isDoctorOpdActive(doc, currentTime) ? 'ACTIVE' : 'IDLE'}
+                          </span>
+                          <div
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold leading-4 text-amber-700"
+                            aria-label={`Doctor rating ${formatDoctorRating(doc.rating)} out of 5`}
+                          >
+                            <Star className="h-3 w-3 fill-current text-amber-400" />
+                            <span>{formatDoctorRating(doc.rating)} / 5</span>
+                          </div>
                         </div>
-                        <span className="text-[11px] font-bold text-slate-600">{formatDoctorRating(doc.rating)}/5</span>
                       </div>
 
                       <div
-                        className="mt-3 flex min-w-0 flex-wrap items-center gap-2"
+                        className="mt-3 flex min-w-0 flex-wrap items-center gap-1.5"
                         title={doc.opd_sessions.length > 0 ? formatOpdSessions(doc.opd_sessions) : `${doc.opd_timing} (${doc.opd_shift})`}
                       >
                         {doc.opd_sessions.length > 0
-                          ? doc.opd_sessions.map((session, index) => {
-                            return (
-                              <button
-                                type="button"
-                                data-schedule-tooltip-trigger
-                                key={`${session.shift}-${session.start_time}-${session.end_time}-${index}`}
-                                className="flex min-h-10 min-w-0 max-w-full flex-1 items-center gap-1.5 rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-2 text-left text-[10px] font-semibold leading-4 text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-                                title={formatOpdSessions([session])}
-                                aria-label={`${formatCompactOpdSessions([session])}. Tap to see full schedule.`}
-                                aria-describedby={scheduleTooltip?.id === `schedule-tooltip-${doc.id}-${index}` ? scheduleTooltip.id : undefined}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  toggleScheduleTooltip(event, `schedule-tooltip-${doc.id}-${index}`, formatOpdSessions([session]));
-                                }}
-                              >
-                                <Clock className="h-3 w-3 shrink-0 text-blue-600" />
-                                <span className="min-w-0 whitespace-normal break-words leading-4">
-                                  {formatCompactOpdSessions([session])}
-                                </span>
-                              </button>
-                            );
-                          })
+                          ? doc.opd_sessions.map((session, index) => (
+                            <button
+                              type="button"
+                              data-schedule-tooltip-trigger
+                              key={`${session.shift}-${session.start_time}-${session.end_time}-${index}`}
+                              className="flex min-h-8 min-w-0 max-w-full flex-none items-center gap-1.5 rounded-full border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-1.5 text-left text-[10px] font-semibold leading-4 text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                              title={formatOpdSessions([session])}
+                              aria-label={`${formatCompactOpdSessions([session])}. Tap to see full schedule.`}
+                              aria-describedby={scheduleTooltip?.id === `schedule-tooltip-${doc.id}-${index}` ? scheduleTooltip.id : undefined}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                toggleScheduleTooltip(event, `schedule-tooltip-${doc.id}-${index}`, formatOpdSessions([session]));
+                              }}
+                            >
+                              <Clock className="h-3 w-3 shrink-0 text-blue-600" />
+                              <span className="min-w-0 whitespace-normal break-words leading-4">
+                                {formatCompactOpdSessions([session])}
+                              </span>
+                            </button>
+                          ))
                           : (
                             <button
                               type="button"
                               data-schedule-tooltip-trigger
-                              className="flex min-h-10 min-w-0 max-w-full flex-1 items-center gap-2 rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-2 text-left text-[11px] font-semibold leading-4 text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                              className="flex min-h-8 min-w-0 max-w-full flex-none items-center gap-1.5 rounded-full border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-1.5 text-left text-[10px] font-semibold leading-4 text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
                               title={`${doc.opd_timing} (${doc.opd_shift})`}
                               aria-label={`${doc.opd_timing} (${doc.opd_shift}). Tap to see full schedule.`}
                               aria-describedby={scheduleTooltip?.id === `schedule-tooltip-${doc.id}-legacy` ? scheduleTooltip.id : undefined}
@@ -4426,27 +4406,39 @@ function DoctorBookingDirectoryContent() {
                           <span className="min-w-0 break-words">OPD Paused: {doc.broadcast_message || 'Doctor is temporarily delayed.'}</span>
                         </div>
                       )}
+                    </div>
 
+                    <div className="mt-4 flex min-w-0 items-center justify-between gap-2 border-t border-slate-100 pt-3">
                       {(doc.waiting_count ?? 0) > 0 ? (
-                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-2.5 text-xs">
-                          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 font-medium text-slate-500">
-                            <Users className="h-3.5 w-3.5 text-blue-600" />
-                            <span className="whitespace-normal break-words">Waiting in line</span>
-                          </span>
-                          <span className="min-w-0 max-w-full whitespace-normal break-words text-right font-bold text-slate-900">
-                            {doc.waiting_count} {doc.waiting_count === 1 ? 'patient' : 'patients'}
+                        <div
+                          className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-slate-500"
+                          aria-label={`${doc.waiting_count} ${doc.waiting_count === 1 ? 'patient' : 'patients'} waiting`}
+                        >
+                          <Users className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+                          <span className="truncate">
+                            {doc.waiting_count} waiting
                           </span>
                         </div>
                       ) : (
-                        <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2 rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-2.5 text-xs font-medium text-slate-500">
+                        <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-slate-500">
                           <Users className="h-3.5 w-3.5 shrink-0 text-blue-600" />
-                          <span className="min-w-0 whitespace-normal break-words">No patients waiting yet</span>
+                          <span className="truncate">No patients waiting yet</span>
                         </div>
                       )}
-                    </div>
 
+                      <span className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[10px] font-extrabold leading-4 ${
+                        hasFreeToken
+                          ? 'border-emerald-100 bg-emerald-50 text-emerald-700'
+                          : 'border-blue-100 bg-blue-50 text-blue-700'
+                      }`}>
+                        {hasFreeToken
+                          ? <Ticket className="h-3 w-3 shrink-0" />
+                          : <IndianRupee className="h-3 w-3 shrink-0" />}
+                        {hasFreeToken ? 'Free token' : bookingFeeLabel}
+                      </span>
+                    </div>
                   </div>
-                  </div>
+                    </div>
                   </ScrollReveal>
                 ))}
               </div>
