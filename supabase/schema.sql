@@ -18,6 +18,8 @@ create table if not exists public.departments (
 create table if not exists public.doctors (
   id uuid default uuid_generate_v4() primary key,
   name text not null,
+  degree text,
+  designation text,
   department_id uuid references public.departments(id) on delete cascade not null,
   room_number text not null, -- e.g., 'Room 101'
   opd_sessions jsonb not null default '[]'::jsonb,
@@ -26,6 +28,12 @@ create table if not exists public.doctors (
   is_available boolean default true not null,
   created_at timestamp with time zone default timezone('utc'::text, now()) not null
 );
+
+alter table public.doctors
+  add column if not exists degree text;
+
+alter table public.doctors
+  add column if not exists designation text;
 
 alter table public.doctors
   add column if not exists opd_sessions jsonb not null default '[]'::jsonb;
