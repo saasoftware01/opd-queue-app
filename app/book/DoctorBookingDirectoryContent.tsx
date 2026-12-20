@@ -31,8 +31,7 @@ import {
   sanitizeMobileNumberInput,
 } from '@/lib/mobile-number';
 import { getClinicDateString, getClinicDateTimeParts } from '@/lib/clinic-day';
-import { getBrowserLocation } from '@/lib/browser-geolocation';
-import { MAX_GEOFENCE_ACCURACY_METERS } from '@/lib/clinic-geofence';
+import { getBrowserLocation, type BrowserLocation } from '@/lib/browser-geolocation';
 import {
   DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE,
   MAX_SELF_SERVICE_BOOKINGS_PER_DAY,
@@ -52,6 +51,7 @@ import {
   XCircle, 
   AlertCircle, 
   ArrowRight,
+  LoaderCircle,
   Printer,
   Users,
   Compass,
@@ -595,9 +595,10 @@ function DoctorBookingDirectoryContent() {
   const searchParams = useSearchParams();
   const urlClinicId = searchParams?.get('clinic_id') || null;
   const urlDoctorId = searchParams?.get('doctor_id') || null;
-  const bookingSource = searchParams?.get('booking_source') === 'clinic_qr_walkin'
+  const bookingSource = ['clinic_qr_walkin', 'walkin_qr'].includes(searchParams?.get('booking_source') || '')
     ? 'clinic_qr_walkin'
     : 'patient_online';
+  const isClinicQrBooking = bookingSource === 'clinic_qr_walkin';
   const urlTrackingCredential = searchParams?.get('ticket_id') || null;
   const credentialSeparator = urlTrackingCredential?.indexOf('.') ?? -1;
   const urlTicketId = urlTrackingCredential
@@ -658,6 +659,8 @@ function DoctorBookingDirectoryContent() {
     ));
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [qrLocationStatus, setQrLocationStatus] = useState<'idle' | 'checking' | 'verified' | 'unavailable'>('idle');
+  const [qrLocationRetryCount, setQrLocationRetryCount] = useState(0);
 
   // Patient authentication
   const [currentUser, setCurrentUser] = useState<SupabaseUser | null>(null);
@@ -703,7 +706,6 @@ function DoctorBookingDirectoryContent() {
   const [patientDeleteError, setPatientDeleteError] = useState('');
   const profileMenuRef = useRef<HTMLDivElement>(null);
   const bookingProfileSourceDoctorRef = useRef<string | null>(null);
-  const qrLocationPromptedUserRef = useRef<string | null>(null);
   const patientAccountProfileUserIdRef = useRef<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [historyTickets, setHistoryTickets] = useState<PatientHistoryTicket[]>([]);
@@ -1129,23 +1131,24 @@ function DoctorBookingDirectoryContent() {
   useEffect(() => {
     if (
       !authReady
-      || bookingSource !== 'clinic_qr_walkin'
+      || !isClinicQrBooking
       || !currentUserId
-      || qrLocationPromptedUserRef.current === currentUserId
+      || !selectedDoctor?.id
     ) return;
 
-    qrLocationPromptedUserRef.current = currentUserId;
     let isCurrentRequest = true;
-    void getBrowserLocation().catch((error: unknown) => {
-      if (isCurrentRequest) {
-        setErrorMsg(getErrorMessage(error, 'Enable location access to book from this clinic QR.'));
-      }
-    });
+    void getBrowserLocation()
+      .then(() => {
+        if (isCurrentRequest) setQrLocationStatus('verified');
+      })
+      .catch(() => {
+        if (isCurrentRequest) setQrLocationStatus('unavailable');
+      });
 
     return () => {
       isCurrentRequest = false;
     };
-  }, [authReady, bookingSource, currentUserId]);
+  }, [authReady, currentUserId, isClinicQrBooking, qrLocationRetryCount, selectedDoctor?.id]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -2590,11 +2593,17 @@ function DoctorBookingDirectoryContent() {
       if (!patientGender) {
         throw new Error('Please select the patient gender.');
       }
-      const qrLocation = bookingSource === 'clinic_qr_walkin'
-        ? await getBrowserLocation()
-        : null;
-      if (qrLocation && qrLocation.accuracy > MAX_GEOFENCE_ACCURACY_METERS) {
-        throw new Error('Your location is not precise enough. Enable precise location and try again, or book online.');
+      let qrLocation: BrowserLocation | null = null;
+      let resolvedBookingSource = bookingSource;
+      if (isClinicQrBooking) {
+        setQrLocationStatus('checking');
+        try {
+          qrLocation = await getBrowserLocation();
+          setQrLocationStatus('verified');
+        } catch {
+          resolvedBookingSource = 'patient_online';
+          setQrLocationStatus('unavailable');
+        }
       }
 
       const { data: currentSchedule, error: scheduleError } = await patientSupabase
@@ -2659,15 +2668,14 @@ function DoctorBookingDirectoryContent() {
           doctor_id: selectedDoctor.id,
           slot_id: selectedSlot.id,
           booking_date: bookingDate,
-          booking_source: bookingSource,
+          booking_source: resolvedBookingSource,
           patient_name: patientName.trim(),
           phone_number: cleanPhone,
           patient_age: age,
           patient_gender: patientGender,
-          ...(qrLocation ? {
-            location_latitude: qrLocation.latitude,
-            location_longitude: qrLocation.longitude,
-            location_accuracy: qrLocation.accuracy,
+          ...(qrLocation && isClinicQrBooking ? {
+            userLat: qrLocation.latitude,
+            userLng: qrLocation.longitude,
           } : {}),
         }),
       });
@@ -3316,16 +3324,15 @@ function DoctorBookingDirectoryContent() {
     }
   };
 
-  const hasFreeToken = bookingSource === 'clinic_qr_walkin'
-    || globalFreeModeEnabled === true
-    || (
-      globalFreeModeEnabled === false
-      && Boolean(currentUser)
-      && !patientAccountProfileLoading
-      && (patientAccountProfile?.free_tokens_balance ?? 0) > 0
-    );
-  const bookingFeeLabel = bookingSource === 'clinic_qr_walkin'
-    ? 'Free QR booking'
+  const hasReferralFreeToken = globalFreeModeEnabled === false
+    && Boolean(currentUser)
+    && !patientAccountProfileLoading
+    && (patientAccountProfile?.free_tokens_balance ?? 0) > 0;
+  const hasFreeToken = isClinicQrBooking || globalFreeModeEnabled === true || hasReferralFreeToken;
+  const bookingFeeLabel = isClinicQrBooking
+    ? globalFreeModeEnabled === true || hasReferralFreeToken
+      ? 'Free token available'
+      : 'Free within 200m'
     : globalFreeModeEnabled === true
       ? 'Free token'
       : globalFreeModeEnabled === false
@@ -4666,6 +4673,7 @@ function DoctorBookingDirectoryContent() {
                       bookingProfileSourceDoctorRef.current = detailsDoctor.id;
                     }
                     setSelectedDoctor(detailsDoctor);
+                    setQrLocationStatus('idle');
                     setErrorMsg('');
                     setAuthError('');
                     setAuthNotice('');
@@ -4780,6 +4788,51 @@ function DoctorBookingDirectoryContent() {
               </p>
             </div>
           </div>
+
+          {isClinicQrBooking && (
+            <div
+              role={qrLocationStatus === 'unavailable' ? 'alert' : 'status'}
+              aria-live={qrLocationStatus === 'unavailable' ? 'assertive' : 'polite'}
+              className={`rounded-xl border px-3 py-2.5 text-xs ${
+                qrLocationStatus === 'unavailable'
+                  ? 'border-amber-200 bg-amber-50 text-amber-900'
+                  : 'border-blue-100 bg-blue-50 text-blue-900'
+              }`}
+            >
+              {qrLocationStatus === 'idle' || qrLocationStatus === 'checking' ? (
+                <p className="flex items-center gap-2 font-semibold">
+                  <LoaderCircle className="h-4 w-4 shrink-0 animate-spin" />
+                  Verifying clinic location...
+                </p>
+              ) : qrLocationStatus === 'verified' ? (
+                <p className="font-medium">
+                  Location detected. The server checks whether you are within 200m for a free walk-in token; otherwise standard online booking rules apply.
+                </p>
+              ) : (
+                <div className="flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="font-semibold">
+                      Please turn on your GPS to claim a free walk-in token (within 200m of the clinic).
+                    </p>
+                    <p className="mt-1 text-amber-800">
+                      If location stays unavailable, standard online booking rules apply.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => {
+                      setQrLocationStatus('checking');
+                      setQrLocationRetryCount((count) => count + 1);
+                    }}
+                    className="shrink-0 rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100 disabled:cursor-wait disabled:opacity-60"
+                  >
+                    Retry GPS
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {errorMsg && (
               <div className="mb-4 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-start gap-2">
@@ -4949,13 +5002,19 @@ function DoctorBookingDirectoryContent() {
 
                 <button
                   type="submit"
-                  disabled={submitting || isSelectedBookingSlotUnavailable}
+                  disabled={
+                    submitting
+                    || isSelectedBookingSlotUnavailable
+                    || (isClinicQrBooking && (qrLocationStatus === 'idle' || qrLocationStatus === 'checking'))
+                  }
                   className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-4 py-3 text-xs font-black text-white shadow-md transition-all duration-150 hover:bg-blue-700 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Ticket className="w-4 h-4" />
                   <span>
                     {submitting
-                      ? 'Processing...'
+                      ? isClinicQrBooking && qrLocationStatus === 'checking'
+                        ? 'Verifying location...'
+                        : 'Processing...'
                       : 'Confirm Token'}
                   </span>
                 </button>

@@ -29,19 +29,8 @@ export function getBrowserLocation(): Promise<BrowserLocation> {
 
     navigator.geolocation.getCurrentPosition(
       handleSuccess,
-      (error) => {
-        if (error.code === error.PERMISSION_DENIED) {
-          reject(new Error(getLocationErrorMessage(error)));
-          return;
-        }
-
-        navigator.geolocation.getCurrentPosition(
-          handleSuccess,
-          (fallbackError) => reject(new Error(getLocationErrorMessage(fallbackError))),
-          { enableHighAccuracy: false, maximumAge: 0, timeout: 15_000 }
-        );
-      },
-      { enableHighAccuracy: true, maximumAge: 0, timeout: 15_000 }
+      (error) => reject(new Error(getLocationErrorMessage(error))),
+      { enableHighAccuracy: true, timeout: 10_000 }
     );
   });
 }
