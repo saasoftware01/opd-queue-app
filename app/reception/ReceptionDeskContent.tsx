@@ -41,7 +41,9 @@ import {
   Tv,
 } from 'lucide-react';
 import { Department, Doctor, DoctorSlot } from '@/lib/types';
+import SuccessToast from '@/app/components/SuccessToast';
 import { getClinicDateRange, getClinicDateString, getClinicDayRange } from '@/lib/clinic-day';
+import { CLINIC_GEOFENCE_RADIUS_METERS } from '@/lib/clinic-geofence';
 import {
   formatLegacyOpdTiming,
   getOpdSessions,
@@ -226,6 +228,7 @@ export default function ReceptionDeskPage() {
   const [clinicQrDataUrl, setClinicQrDataUrl] = useState('');
   const [clinicQrError, setClinicQrError] = useState('');
   const [clinicLocationSaving, setClinicLocationSaving] = useState(false);
+  const [confirmClinicLocationUpdate, setConfirmClinicLocationUpdate] = useState(false);
   const [clinicLocationError, setClinicLocationError] = useState('');
   const [clinicLocationMessage, setClinicLocationMessage] = useState('');
   const callChimeAudioContextRef = useRef<AudioContext | null>(null);
@@ -291,6 +294,7 @@ export default function ReceptionDeskPage() {
 
   const setClinicLocationFromDevice = async () => {
     if (!currentDoctor?.id || !currentClinic) return;
+    setConfirmClinicLocationUpdate(false);
     setClinicLocationSaving(true);
     setClinicLocationError('');
     setClinicLocationMessage('');
@@ -420,13 +424,6 @@ export default function ReceptionDeskPage() {
     const timeout = window.setTimeout(() => setErrorMsg(''), 5000);
     return () => window.clearTimeout(timeout);
   }, [errorMsg]);
-
-  useEffect(() => {
-    if (!successMsg) return;
-
-    const timeout = window.setTimeout(() => setSuccessMsg(''), 5000);
-    return () => window.clearTimeout(timeout);
-  }, [successMsg]);
 
   useEffect(() => () => {
     void callChimeAudioContextRef.current?.close();
@@ -984,6 +981,7 @@ export default function ReceptionDeskPage() {
   const handleUpdateHistoryTicket = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!historyEditTicket || !currentDoctor) return;
+    const canEditHistoryAmount = historyEditTicket.status === 'completed';
 
     const patientName = historyEditPatientName.trim();
     if (!patientName) {
@@ -998,26 +996,30 @@ export default function ReceptionDeskPage() {
       return;
     }
 
-    const amountInput = historyEditPaidAmount.trim();
-    if (amountInput && !/^\d+(?:\.\d{1,2})?$/.test(amountInput)) {
-      setHistoryEditError('Enter a valid amount paid with up to two decimal places.');
-      return;
-    }
-    const paidAmount = amountInput ? Number(amountInput) : null;
-    if (paidAmount !== null && (!Number.isFinite(paidAmount) || paidAmount < 0 || paidAmount > 99999999.99)) {
-      setHistoryEditError('Enter a valid amount paid between ₹0 and ₹99,999,999.99.');
-      return;
-    }
+    let paidAmount: number | null = null;
+    let paymentMode: QueueTicket['payment_mode'] = null;
+    if (canEditHistoryAmount) {
+      const amountInput = historyEditPaidAmount.trim();
+      if (amountInput && !/^\d+(?:\.\d{1,2})?$/.test(amountInput)) {
+        setHistoryEditError('Enter a valid amount paid with up to two decimal places.');
+        return;
+      }
+      paidAmount = amountInput ? Number(amountInput) : null;
+      if (paidAmount !== null && (!Number.isFinite(paidAmount) || paidAmount < 0 || paidAmount > 99999999.99)) {
+        setHistoryEditError('Enter a valid amount paid between ₹0 and ₹99,999,999.99.');
+        return;
+      }
 
-    const paymentMode = paidAmount === null
-      ? null
-      : paidAmount === 0
-        ? 'NONE'
-        : historyEditTicket.payment_mode && historyEditTicket.payment_mode !== 'NONE'
-          ? historyEditTicket.payment_mode
-          : historyEditTicket.notes?.toUpperCase().includes('[UPI]')
-            ? 'UPI'
-            : 'CASH';
+      paymentMode = paidAmount === null
+        ? null
+        : paidAmount === 0
+          ? 'NONE'
+          : historyEditTicket.payment_mode && historyEditTicket.payment_mode !== 'NONE'
+            ? historyEditTicket.payment_mode
+            : historyEditTicket.notes?.toUpperCase().includes('[UPI]')
+              ? 'UPI'
+              : 'CASH';
+    }
 
     setHistoryEditSaving(true);
     setHistoryEditError('');
@@ -1027,8 +1029,7 @@ export default function ReceptionDeskPage() {
         .update({
           patient_name: patientName,
           patient_age: patientAge,
-          paid_amount: paidAmount,
-          payment_mode: paymentMode,
+          ...(canEditHistoryAmount ? { paid_amount: paidAmount, payment_mode: paymentMode } : {}),
         })
         .eq('id', historyEditTicket.id)
         .eq('doctor_id', currentDoctor.id)
@@ -1044,8 +1045,7 @@ export default function ReceptionDeskPage() {
               ...ticket,
               patient_name: patientName,
               patient_age: patientAge ?? undefined,
-              paid_amount: paidAmount,
-              payment_mode: paymentMode,
+              ...(canEditHistoryAmount ? { paid_amount: paidAmount, payment_mode: paymentMode } : {}),
             }
           : ticket
       )));
@@ -1637,7 +1637,7 @@ export default function ReceptionDeskPage() {
             </div>
           </div>
 
-          <div className="no-scrollbar flex w-full min-w-0 flex-nowrap items-center gap-1.5 overflow-x-auto overscroll-x-contain touch-pan-x pb-1 sm:gap-2 lg:w-auto lg:flex-wrap lg:gap-3 lg:overflow-visible lg:pb-0">
+          <div className="no-scrollbar ml-auto flex w-full min-w-0 flex-nowrap items-center justify-end gap-1.5 overflow-x-auto overscroll-x-contain touch-pan-x pb-1 sm:gap-2 lg:w-auto lg:flex-wrap lg:gap-3 lg:overflow-visible lg:pb-0">
             {/* Show Dropdown only if in Multi-Doctor Hospital mode */}
             {!isSoloClinicMode && (
               <div className="flex shrink-0 items-center space-x-2 rounded-xl border border-slate-300 bg-slate-50 p-1.5">
@@ -1747,6 +1747,7 @@ export default function ReceptionDeskPage() {
                         onClick={() => {
                           setClinicLocationError('');
                           setClinicLocationMessage('');
+                          setConfirmClinicLocationUpdate(false);
                           setShowDoctorProfile(false);
                           setShowClinicSettingsModal(true);
                         }}
@@ -1866,15 +1867,7 @@ export default function ReceptionDeskPage() {
           </div>
         )}
 
-        {successMsg && (
-          <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm font-semibold flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-5 h-5 shrink-0" />
-              <span>{successMsg}</span>
-            </div>
-            <button onClick={() => setSuccessMsg('')} className="text-emerald-500 hover:text-emerald-700 font-bold">&times;</button>
-          </div>
-        )}
+        <SuccessToast message={successMsg} onDismiss={() => setSuccessMsg('')} />
 
         {currentDoctor && (
           <div className="mb-6 flex min-w-0 items-center">
@@ -2686,9 +2679,14 @@ export default function ReceptionDeskPage() {
                   step="0.01"
                   value={historyEditPaidAmount}
                   onChange={(event) => setHistoryEditPaidAmount(event.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                  disabled={historyEditTicket.status !== 'completed'}
+                  className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
                 />
-                <span className="mt-1 block text-[11px] text-slate-400">Leave blank if unrecorded, or enter 0 if no payment was collected.</span>
+                <span className="mt-1 block text-[11px] text-slate-400">
+                  {historyEditTicket.status === 'completed'
+                    ? 'Leave blank if unrecorded, or enter 0 if no payment was collected.'
+                    : 'Amount can only be edited for completed patients.'}
+                </span>
               </label>
             </div>
 
@@ -3079,7 +3077,7 @@ export default function ReceptionDeskPage() {
       {showClinicSettingsModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
           <div
-            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+            className="max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-6"
             role="dialog"
             aria-modal="true"
             aria-labelledby="clinic-settings-title"
@@ -3093,56 +3091,111 @@ export default function ReceptionDeskPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setShowClinicSettingsModal(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                onClick={() => {
+                  setConfirmClinicLocationUpdate(false);
+                  setShowClinicSettingsModal(false);
+                }}
+                className="rounded-lg p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                 aria-label="Close clinic settings"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="rounded-xl border border-violet-100 bg-violet-50 p-4">
-              <p className="text-xs font-bold text-violet-900">
-                {hasClinicLocation ? 'Clinic location is set' : 'Clinic location is not set'}
+            <section className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">QR booking location</h4>
+                  <p className="mt-1 text-xs leading-5 text-slate-600">
+                    Set this while physically at the clinic. Patients must share their location to book from its QR.
+                  </p>
+                </div>
+                <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                  hasClinicLocation
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : 'bg-amber-50 text-amber-800'
+                }`}>
+                  <span className={`h-1.5 w-1.5 rounded-full ${
+                    hasClinicLocation ? 'bg-emerald-500' : 'bg-amber-500'
+                  }`} />
+                  {hasClinicLocation ? 'Location set' : 'Not set'}
+                </span>
+              </div>
+              <p className="mt-2 text-[11px] text-slate-500">
+                QR bookings are verified within approximately {CLINIC_GEOFENCE_RADIUS_METERS} m of this point.
               </p>
-              <p className="mt-1 text-[11px] leading-5 text-violet-800">
-                Set or update this while physically at the clinic. Patients must allow precise location to book from its QR.
-              </p>
+              {hasClinicLocation && currentClinic && (
+                <a
+                  href={`https://www.google.com/maps?q=${currentClinic.location_latitude},${currentClinic.location_longitude}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-2 inline-flex text-xs font-semibold text-blue-700 underline decoration-blue-200 underline-offset-2 hover:text-blue-800"
+                >
+                  View on map
+                </a>
+              )}
               {clinicLocationError && (
-                <p role="alert" className="mt-2 text-xs font-semibold text-rose-700">{clinicLocationError}</p>
+                <p role="alert" className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">{clinicLocationError}</p>
               )}
               {clinicLocationMessage && (
-                <p role="status" className="mt-2 text-xs font-semibold text-emerald-700">{clinicLocationMessage}</p>
+                <p role="status" className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700">{clinicLocationMessage}</p>
               )}
-              <button
-                type="button"
-                onClick={() => void setClinicLocationFromDevice()}
-                disabled={clinicLocationSaving || !currentClinic}
-                className="mt-3 w-full rounded-lg bg-violet-700 px-3 py-2 text-xs font-bold text-white hover:bg-violet-800 disabled:opacity-60"
-              >
-                {clinicLocationSaving
-                  ? 'Reading device location...'
-                  : hasClinicLocation
-                    ? 'Update clinic location from this device'
-                    : 'Set clinic location from this device'}
-              </button>
-            </div>
+              {confirmClinicLocationUpdate ? (
+                <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3">
+                  <p className="text-xs font-bold text-amber-900">Replace the saved clinic location?</p>
+                  <p className="mt-1 text-[11px] leading-5 text-amber-800">
+                    Continue only if this device is physically at the clinic. This will replace the current QR verification point.
+                  </p>
+                  <div className="mt-3 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClinicLocationUpdate(false)}
+                      disabled={clinicLocationSaving}
+                      className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void setClinicLocationFromDevice()}
+                      disabled={clinicLocationSaving}
+                      className="flex-1 rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-60"
+                    >
+                      {clinicLocationSaving ? 'Reading location...' : 'Confirm update'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClinicLocationError('');
+                    setClinicLocationMessage('');
+                    if (hasClinicLocation) setConfirmClinicLocationUpdate(true);
+                    else void setClinicLocationFromDevice();
+                  }}
+                  disabled={clinicLocationSaving || !currentClinic}
+                  className="mt-4 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {clinicLocationSaving
+                    ? 'Reading device location...'
+                    : hasClinicLocation
+                      ? 'Update clinic location'
+                      : 'Set clinic location'}
+                </button>
+              )}
+            </section>
 
             <button
               type="button"
               onClick={() => void openDoctorEdit()}
-              className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              className="mt-4 flex w-full items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-3 text-left transition hover:border-blue-200 hover:bg-blue-50/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
             >
-              <UserRound className="h-4 w-4" />
-              Edit doctor profile
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowClinicSettingsModal(false)}
-              className="mt-5 w-full rounded-xl border border-slate-300 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-            >
-              Close
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600">
+                <UserRound className="h-4 w-4" />
+              </span>
+              <span className="flex-1 text-sm font-semibold text-slate-800">Edit doctor profile</span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
             </button>
           </div>
         </div>

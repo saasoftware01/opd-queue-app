@@ -22,6 +22,7 @@ import { getClinicDateString, getClinicDayRange } from '@/lib/clinic-day';
 import { formatDoctorSlotTiming, getPreferredDoctorSlot } from '@/lib/opd-schedule';
 import { getErrorMessage } from '@/lib/error-message';
 import { readPushNotificationResponse } from '@/lib/push-notification-response';
+import SuccessToast from '@/app/components/SuccessToast';
 
 interface DoctorWithSlots extends Doctor {
   slots: DoctorSlot[];
@@ -442,15 +443,7 @@ export default function DoctorDashboardPage() {
           </div>
         )}
 
-        {successMsg && (
-          <div className="mb-6 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm font-medium flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-5 h-5 flex-shrink-0" />
-              <span>{successMsg}</span>
-            </div>
-            <button onClick={() => setSuccessMsg('')} className="text-emerald-500 hover:text-emerald-700 font-bold">&times;</button>
-          </div>
-        )}
+        <SuccessToast message={successMsg} onDismiss={() => setSuccessMsg('')} />
 
         {currentDoctor && currentDoctor.slots.length > 0 && (
           <div

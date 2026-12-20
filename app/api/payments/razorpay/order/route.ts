@@ -6,10 +6,7 @@ import {
   SELF_SERVICE_DAILY_LIMIT_MESSAGE,
 } from '@/lib/opd-booking-limits';
 import { authenticatePatientRequest, isPatientAuthFailure } from '@/lib/server/patient-auth';
-import {
-  isWithinClinicGeofence,
-  MAX_GEOFENCE_ACCURACY_METERS,
-} from '@/lib/clinic-geofence';
+import { isWithinClinicGeofence } from '@/lib/clinic-geofence';
 import { getRazorpayConfiguration, razorpayRequest } from '@/lib/server/razorpay';
 import {
   getPatientWhatsAppPhone,
@@ -21,6 +18,8 @@ interface BookingOrderPayload {
   slot_id?: unknown;
   booking_date?: unknown;
   booking_source?: unknown;
+  userLat?: unknown;
+  userLng?: unknown;
   patient_name?: unknown;
   phone_number?: unknown;
   patient_age?: unknown;
@@ -49,6 +48,20 @@ function getWeekdayForDate(dateValue: string): string | null {
   const date = new Date(Date.UTC(year, month - 1, day));
   if (date.toISOString().slice(0, 10) !== dateValue) return null;
   return weekdayNames[date.getUTCDay()];
+}
+
+function parseCoordinate(value: unknown, min: number, max: number): number | null {
+  if (
+    (typeof value !== 'number' && typeof value !== 'string')
+    || (typeof value === 'string' && !value.trim())
+  ) {
+    return null;
+  }
+
+  const coordinate = Number(value);
+  return Number.isFinite(coordinate) && coordinate >= min && coordinate <= max
+    ? coordinate
+    : null;
 }
 
 export async function POST(request: Request) {
@@ -99,14 +112,18 @@ export async function POST(request: Request) {
     phone_number,
     patient_age,
     patient_gender,
+    userLat,
+    userLng,
     location_latitude,
     location_longitude,
-    location_accuracy,
   } = requestBody as BookingOrderPayload;
   const patientName = typeof patient_name === 'string' ? patient_name.trim() : '';
   const phoneNumber = typeof phone_number === 'string' ? phone_number.replace(/\D/g, '') : '';
   const bookingDate = typeof booking_date === 'string' ? booking_date : '';
-  const bookingSource = booking_source === 'clinic_qr_walkin' ? 'clinic_qr_walkin' : 'patient_online';
+  const bookingSource = booking_source === 'clinic_qr_walkin' || booking_source === 'walkin_qr'
+    ? 'clinic_qr_walkin'
+    : 'patient_online';
+  let effectiveBookingSource = bookingSource;
   const bookingWeekday = /^\d{4}-\d{2}-\d{2}$/.test(bookingDate)
     ? getWeekdayForDate(bookingDate)
     : null;
@@ -200,43 +217,22 @@ export async function POST(request: Request) {
       return Response.json({ error: 'This clinic is not available for online booking.' }, { status: 400 });
     }
     if (bookingSource === 'clinic_qr_walkin') {
-      if (
-        typeof location_latitude !== 'number'
-        || !Number.isFinite(location_latitude)
-        || location_latitude < -90
-        || location_latitude > 90
-        || typeof location_longitude !== 'number'
-        || !Number.isFinite(location_longitude)
-        || location_longitude < -180
-        || location_longitude > 180
-        || typeof location_accuracy !== 'number'
-        || !Number.isFinite(location_accuracy)
-        || location_accuracy <= 0
-        || location_accuracy > MAX_GEOFENCE_ACCURACY_METERS
-      ) {
-        return Response.json({
-          error: 'Enable precise location and scan the active clinic QR at reception, or book online.',
-        }, { status: 409 });
-      }
-      if (
-        typeof clinic.location_latitude !== 'number'
-        || typeof clinic.location_longitude !== 'number'
-      ) {
-        return Response.json({
-          error: 'This clinic has not set up QR walk-in location verification yet. Please ask reception or book online.',
-        }, { status: 409 });
-      }
-      if (!isWithinClinicGeofence(
-        location_latitude,
-        location_longitude,
-        location_accuracy,
-        clinic.location_latitude,
-        clinic.location_longitude
-      )) {
-        return Response.json({
-          error: 'You must be at the clinic to use its walk-in QR. Scan the active QR at reception or book online.',
-        }, { status: 409 });
-      }
+      const visitorLatitude = parseCoordinate(userLat ?? location_latitude, -90, 90);
+      const visitorLongitude = parseCoordinate(userLng ?? location_longitude, -180, 180);
+      const clinicLatitude = parseCoordinate(clinic.location_latitude, -90, 90);
+      const clinicLongitude = parseCoordinate(clinic.location_longitude, -180, 180);
+      const locationVerified = visitorLatitude !== null
+        && visitorLongitude !== null
+        && clinicLatitude !== null
+        && clinicLongitude !== null
+        && isWithinClinicGeofence(
+          visitorLatitude,
+          visitorLongitude,
+          clinicLatitude,
+          clinicLongitude
+        );
+
+      if (!locationVerified) effectiveBookingSource = 'patient_online';
     }
 
     const { data: existingTicket, error: activeTicketError } = await auth.admin
@@ -301,7 +297,7 @@ export async function POST(request: Request) {
         p_phone_number: phoneNumber,
         p_patient_age: patient_age,
         p_patient_gender: patient_gender,
-        p_booking_source: bookingSource,
+        p_booking_source: effectiveBookingSource,
       }
     );
 
@@ -403,7 +399,7 @@ export async function POST(request: Request) {
       department_id: doctor.department_id,
       slot_id: slot.id,
       booking_date: bookingDate,
-      booking_source: bookingSource,
+      booking_source: effectiveBookingSource,
       patient_name: patientName,
       phone_number: phoneNumber,
       patient_age,

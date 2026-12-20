@@ -22,7 +22,8 @@ import {
 import IndianCityField from '@/app/components/IndianCityField';
 import PasswordInput from '@/app/components/PasswordInput';
 import { getCanonicalIndianCity } from '@/lib/indian-cities';
-import { Building2, Stethoscope, ArrowLeft, CheckCircle2, AlertCircle, ArrowRight } from 'lucide-react';
+import { Building2, Stethoscope, ArrowLeft, AlertCircle, ArrowRight } from 'lucide-react';
+import SuccessToast from '@/app/components/SuccessToast';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -381,12 +382,7 @@ export default function RegisterClinicPage() {
             </div>
           )}
 
-          {successMsg && (
-            <div className="mb-6 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{successMsg}</span>
-            </div>
-          )}
+          <SuccessToast message={successMsg} onDismiss={() => setSuccessMsg('')} />
 
           <form onSubmit={handleRegister} className="space-y-6">
             

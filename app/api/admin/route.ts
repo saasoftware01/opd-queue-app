@@ -18,10 +18,11 @@ export async function GET(request: Request) {
   try {
     if (view === 'overview') {
       const { start, end } = getClinicDayRange();
-      const [clinics, doctors, patients, bookingsToday, waitingToday, completedToday, recentActivity] = await Promise.all([
+      const [clinics, doctors, patients, lifetimeTokens, bookingsToday, waitingToday, completedToday, recentActivity] = await Promise.all([
         auth.admin.from('clinics').select('id', { count: 'exact', head: true }),
         auth.admin.from('doctors').select('id', { count: 'exact', head: true }),
         auth.admin.from('patients').select('id', { count: 'exact', head: true }),
+        auth.admin.from('tickets').select('id', { count: 'exact', head: true }),
         auth.admin.from('tickets').select('id', { count: 'exact', head: true }).gte('created_at', start).lt('created_at', end),
         auth.admin.from('tickets').select('id', { count: 'exact', head: true }).eq('status', 'waiting').gte('created_at', start).lt('created_at', end),
         auth.admin.from('tickets').select('id', { count: 'exact', head: true }).eq('status', 'completed').gte('created_at', start).lt('created_at', end),
@@ -36,6 +37,7 @@ export async function GET(request: Request) {
         ['Clinic count', clinics.error],
         ['Doctor count', doctors.error],
         ['Patient count', patients.error],
+        ['Lifetime token count', lifetimeTokens.error],
         ['Today booking count', bookingsToday.error],
         ['Today waiting count', waitingToday.error],
         ['Today completed count', completedToday.error],
@@ -52,6 +54,7 @@ export async function GET(request: Request) {
           clinics: clinics.count || 0,
           doctors: doctors.count || 0,
           patients: patients.count || 0,
+          lifetimeTokens: lifetimeTokens.count || 0,
           bookingsToday: bookingsToday.count || 0,
           waitingToday: waitingToday.count || 0,
           completedToday: completedToday.count || 0,

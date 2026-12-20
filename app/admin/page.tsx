@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ClipboardList,
   Clock3,
+  Copy,
   Trash2,
   IndianRupee,
   KeyRound,
@@ -23,11 +24,13 @@ import {
   ShieldCheck,
   Save,
   Stethoscope,
+  Ticket,
   Users,
   UserRound,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
 import PasswordInput from '@/app/components/PasswordInput';
+import SuccessToast from '@/app/components/SuccessToast';
 
 type AdminView = 'overview' | 'clinics' | 'patients' | 'audit';
 type DirectoryEntity = 'clinic' | 'doctor';
@@ -90,6 +93,7 @@ interface AdminOverview {
   clinics: number;
   doctors: number;
   patients: number;
+  lifetimeTokens: number;
   bookingsToday: number;
   waitingToday: number;
   completedToday: number;
@@ -473,13 +477,13 @@ export default function AdminPage() {
 
       <div className="mx-auto grid max-w-7xl gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[220px_minmax(0,1fr)] lg:px-8 lg:py-8">
         <aside>
-          <nav aria-label="Admin sections" className="flex gap-2 overflow-x-auto pb-2 lg:flex-col lg:overflow-visible">
+          <nav aria-label="Admin sections" className="no-scrollbar flex min-w-0 gap-2 overflow-x-auto pb-2 lg:flex-col lg:overflow-visible">
             {navigation.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => void loadView(id, session.access_token)}
-                className={`inline-flex shrink-0 items-center gap-3 rounded-xl px-4 py-3 text-left text-sm font-semibold transition ${
+                className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-left text-xs font-semibold transition sm:text-sm lg:gap-3 lg:px-4 lg:py-3 ${
                   activeView === id
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'bg-white text-slate-600 hover:bg-slate-100'
@@ -497,25 +501,7 @@ export default function AdminPage() {
 
         <section className="min-w-0">
           {errorMessage && <div className="mb-5"><ErrorBanner message={errorMessage} /></div>}
-          {successMessage && (
-            <div
-              role="status"
-              className="mb-5 flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
-            >
-              <div className="flex items-start gap-2">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-                <p>{successMessage}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSuccessMessage('')}
-                aria-label="Dismiss success message"
-                className="shrink-0 font-semibold text-emerald-800 hover:text-emerald-950"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
+          <SuccessToast message={successMessage} onDismiss={() => setSuccessMessage('')} />
           {loadingView && (
             <div className="mb-5 flex items-center gap-2 text-sm text-slate-500" role="status">
               <LoaderCircle className="h-4 w-4 animate-spin" /> Loading admin data…
@@ -529,24 +515,40 @@ export default function AdminPage() {
                 <h2 className="mt-1 text-2xl font-bold tracking-tight">Overview</h2>
                 <p className="mt-1 text-sm text-slate-500">Today’s activity across all registered clinics.</p>
               </div>
-              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3">
                 <MetricCard label="Registered clinics" value={overview?.clinics} icon={Building2} />
                 <MetricCard label="Doctors" value={overview?.doctors} icon={Stethoscope} />
                 <MetricCard label="Registered patients" value={overview?.patients} icon={UserRound} />
                 <MetricCard label="Bookings today" value={overview?.bookingsToday} icon={Users} />
+                <MetricCard
+                  label="Lifetime tokens booked"
+                  value={overview?.lifetimeTokens}
+                  icon={Ticket}
+                  description="All recorded tickets, every status"
+                />
                 <MetricCard label="Waiting today" value={overview?.waitingToday} icon={Clock3} />
                 <MetricCard label="Completed today" value={overview?.completedToday} icon={CheckCircle2} />
               </div>
               <PlatformSettingsCard accessToken={session.access_token} />
               <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                <div className="mb-4 flex items-center justify-between">
+                <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h3 className="font-bold">Recent admin activity</h3>
-                    <p className="mt-1 text-sm text-slate-500">Latest directory changes made from this workspace.</p>
+                    <p className="mt-1 text-sm text-slate-500">Latest admin actions across MediQueue.</p>
                   </div>
-                  <Activity className="h-5 w-5 text-slate-400" />
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => void loadView('audit', session.access_token)}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:text-blue-800"
+                    >
+                      View all in Audit log
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    </button>
+                    <Activity className="h-5 w-5 shrink-0 text-slate-400" />
+                  </div>
                 </div>
-                <AuditRows records={recentActivity} />
+                <AuditRows records={recentActivity.slice(0, 5)} />
               </section>
             </div>
           )}
@@ -922,68 +924,80 @@ function PlatformSettingsCard({ accessToken }: { accessToken: string }) {
         </div>
       ) : settings ? (
         <form onSubmit={handleSave} className="space-y-4">
-          <fieldset className="space-y-3">
+          <fieldset>
             <legend className="mb-2 text-sm font-semibold text-slate-800">Platform mode</legend>
-            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-4 has-[:checked]:border-blue-400 has-[:checked]:bg-blue-50">
-              <input
-                type="radio"
-                name="platform-mode"
-                value="global-free"
-                checked={settings.is_globally_free}
-                onChange={() => setSettings({
-                  ...settings,
-                  is_globally_free: true,
-                  enforce_referral_system: false,
-                })}
-                disabled={saving}
-                className="mt-0.5 h-4 w-4 shrink-0 accent-blue-600"
-              />
-              <span>
-                <span className="block text-sm font-semibold text-slate-800">Global Free Mode</span>
-                <span className="mt-1 block text-xs text-slate-500">Bookings are free across the platform. Referral codes and rewards are disabled.</span>
-              </span>
-            </label>
-            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-4 has-[:checked]:border-blue-400 has-[:checked]:bg-blue-50">
-              <input
-                type="radio"
-                name="platform-mode"
-                value="referral-rewards"
-                checked={!settings.is_globally_free}
-                onChange={() => setSettings({
-                  ...settings,
-                  is_globally_free: false,
-                  enforce_referral_system: true,
-                })}
-                disabled={saving}
-                className="mt-0.5 h-4 w-4 shrink-0 accent-blue-600"
-              />
-              <span>
-                <span className="block text-sm font-semibold text-slate-800">Referral Rewards</span>
-                <span className="mt-1 block text-xs text-slate-500">Patients can share referral codes and use earned free tokens. The standard platform fee applies when they have no free tokens.</span>
-              </span>
-            </label>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-4 has-[:checked]:border-blue-400 has-[:checked]:bg-blue-50">
+                <input
+                  type="radio"
+                  name="platform-mode"
+                  value="global-free"
+                  checked={settings.is_globally_free}
+                  onChange={() => setSettings({
+                    ...settings,
+                    is_globally_free: true,
+                    enforce_referral_system: false,
+                  })}
+                  disabled={saving}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-blue-600"
+                />
+                <span>
+                  <span className="block text-sm font-semibold text-slate-800">Global Free Mode</span>
+                  <span className="mt-1 block text-xs text-slate-500">Bookings are free across the platform. Referral codes and rewards are disabled.</span>
+                </span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-4 has-[:checked]:border-blue-400 has-[:checked]:bg-blue-50">
+                <input
+                  type="radio"
+                  name="platform-mode"
+                  value="referral-rewards"
+                  checked={!settings.is_globally_free}
+                  onChange={() => setSettings({
+                    ...settings,
+                    is_globally_free: false,
+                    enforce_referral_system: true,
+                  })}
+                  disabled={saving}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-blue-600"
+                />
+                <span>
+                  <span className="block text-sm font-semibold text-slate-800">Referral Rewards</span>
+                  <span className="mt-1 block text-xs text-slate-500">Patients can share referral codes and use earned free tokens. The standard platform fee applies when they have no free tokens.</span>
+                </span>
+              </label>
+            </div>
           </fieldset>
 
-          <label className="block">
-            <span className="mb-1.5 block text-sm font-semibold text-slate-800">Standard Platform Fee</span>
-            <span className="relative block max-w-xs">
-              <IndianRupee className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="number"
-                min="0"
-                max="99999999.99"
-                step="0.01"
-                required
-                value={platformFee}
-                onChange={(event) => setPlatformFee(event.target.value)}
-                disabled={saving}
-                className="w-full rounded-lg border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-400 disabled:opacity-60"
-              />
-            </span>
-            <span className="mt-1 block text-xs text-slate-500">Applied when global free mode is off.</span>
-          </label>
+          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+            <label className="block">
+              <span className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-slate-800">Standard Platform Fee</span>
+                <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-semibold text-slate-600">
+                  Applies with Referral Rewards
+                </span>
+              </span>
+              <span className="relative block w-full sm:max-w-xs">
+                <IndianRupee className={`pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 ${
+                  settings.is_globally_free ? 'text-slate-300' : 'text-slate-400'
+                }`} />
+                <input
+                  type="number"
+                  min="0"
+                  max="99999999.99"
+                  step="0.01"
+                  required
+                  value={platformFee}
+                  onChange={(event) => setPlatformFee(event.target.value)}
+                  disabled={saving || settings.is_globally_free}
+                  aria-describedby="platform-fee-help"
+                  className="w-full rounded-lg border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-400 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500 disabled:opacity-70"
+                />
+              </span>
+              <span id="platform-fee-help" className="mt-1 block text-xs text-slate-500">
+                Saved value is retained while Global Free Mode is active.
+              </span>
+            </label>
 
-          <div className="flex justify-end">
             <button
               type="submit"
               disabled={saving || invalidFee}
@@ -1003,18 +1017,21 @@ function MetricCard({
   label,
   value,
   icon: Icon,
+  description,
 }: {
   label: string;
   value: number | undefined;
   icon: typeof LayoutDashboard;
+  description?: string;
 }) {
   return (
-    <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div className="flex items-center justify-between">
-        <p className="text-sm font-medium text-slate-500">{label}</p>
-        <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600"><Icon className="h-4 w-4" /></span>
+    <article className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+      <div className="flex items-center justify-between gap-2">
+        <p className="min-w-0 text-xs font-medium text-slate-500 sm:text-sm">{label}</p>
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600"><Icon className="h-4 w-4" /></span>
       </div>
-      <p className="mt-4 text-3xl font-bold tracking-tight">{value === undefined ? '—' : value.toLocaleString('en-IN')}</p>
+      <p className="mt-3 text-2xl font-bold tracking-tight sm:mt-4 sm:text-3xl">{value === undefined ? '—' : value.toLocaleString('en-IN')}</p>
+      {description && <p className="mt-1 text-xs text-slate-400">{description}</p>}
     </article>
   );
 }
@@ -1131,31 +1148,92 @@ function ClinicFeeEditor({
 }
 
 function AuditRows({ records }: { records: AdminAuditRecord[] }) {
+  const [copyFeedback, setCopyFeedback] = useState<{
+    recordId: string;
+    status: 'copied' | 'failed';
+    entityId: string;
+  } | null>(null);
+
+  async function copyEntityId(recordId: string, entityId: string) {
+    try {
+      await navigator.clipboard.writeText(entityId);
+      setCopyFeedback({ recordId, status: 'copied', entityId });
+    } catch (error: unknown) {
+      console.error('Copying admin audit entity ID failed:', error);
+      setCopyFeedback({ recordId, status: 'failed', entityId });
+    }
+  }
+
   if (!records.length) return <EmptyState message="No admin actions have been recorded yet." />;
   return (
     <ul className="divide-y divide-slate-100">
-      {records.map((record) => (
-        <li key={record.id} className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-sm font-semibold text-slate-800">
-              {record.action.replaceAll('_', ' ')}
-              <span className="ml-2 font-normal capitalize text-slate-500">{record.entity_type}</span>
-            </p>
-            <p className="mt-0.5 text-xs text-slate-500">
-              {record.metadata?.listed !== undefined
-                ? `Public listing ${record.metadata.listed ? 'enabled' : 'disabled'}`
-                : record.metadata?.match_count !== undefined
-                  ? `Matched ${record.metadata.match_count} token${record.metadata.match_count === 1 ? '' : 's'}`
-                  : record.metadata?.is_free !== undefined
-                    ? record.metadata.is_free
-                      ? 'Online booking set to free'
-                      : `Online booking fee set to ₹${Number(record.metadata.booking_fee || 0).toLocaleString('en-IN')}`
-                  : record.entity_id || 'Platform action'}
-            </p>
-          </div>
-          <time className="text-xs text-slate-400">{formatDate(record.created_at)}</time>
-        </li>
-      ))}
+      {records.map((record) => {
+        const entityId = record.entity_id;
+        const isUuid = Boolean(entityId && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(entityId));
+        const category = record.action.includes('fee')
+          ? 'fee'
+          : record.entity_type.toLowerCase();
+        const categoryStyles: Record<string, string> = {
+          clinic: 'bg-blue-50 text-blue-700',
+          patient: 'bg-violet-50 text-violet-700',
+          fee: 'bg-amber-50 text-amber-700',
+        };
+        const description = record.metadata?.listed !== undefined
+          ? `Public listing ${record.metadata.listed ? 'enabled' : 'disabled'}`
+          : record.metadata?.match_count !== undefined
+            ? `Matched ${record.metadata.match_count} token${record.metadata.match_count === 1 ? '' : 's'}`
+            : record.metadata?.is_free !== undefined
+              ? record.metadata.is_free
+                ? 'Online booking set to free'
+                : `Online booking fee set to ₹${Number(record.metadata.booking_fee || 0).toLocaleString('en-IN')}`
+              : !isUuid && entityId
+                ? entityId
+                : 'Platform action';
+        const currentCopyFeedback = copyFeedback?.recordId === record.id ? copyFeedback : null;
+
+        return (
+          <li
+            key={record.id}
+            className="flex flex-col gap-2 rounded-lg px-2 py-3 transition-colors hover:bg-slate-50 first:pt-0 last:pb-0 sm:flex-row sm:items-start sm:justify-between"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                  categoryStyles[category] || 'bg-slate-100 text-slate-600'
+                }`}>
+                  {category}
+                </span>
+                <p className="text-sm font-semibold capitalize text-slate-800">
+                  {record.action.replaceAll('_', ' ')}
+                </p>
+                {isUuid && entityId && (
+                  <button
+                    type="button"
+                    title={`Copy full ID: ${entityId}`}
+                    aria-label={`Copy full entity ID ${entityId}`}
+                    onClick={() => void copyEntityId(record.id, entityId)}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-500 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                  >
+                    <code>{`${entityId.slice(0, 6)}…${entityId.slice(-4)}`}</code>
+                    <Copy className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+              <p className="mt-1 text-xs text-slate-500">{description}</p>
+              {currentCopyFeedback && (
+                <p role="status" className={`mt-1 text-xs ${
+                  currentCopyFeedback.status === 'copied' ? 'text-emerald-700' : 'text-rose-700'
+                }`}>
+                  {currentCopyFeedback.status === 'copied'
+                    ? 'Full ID copied.'
+                    : <>Could not copy ID. Copy it manually: <code className="break-all font-mono">{currentCopyFeedback.entityId}</code></>}
+                </p>
+              )}
+            </div>
+            <time className="shrink-0 text-xs text-slate-400">{formatDate(record.created_at)}</time>
+          </li>
+        );
+      })}
     </ul>
   );
 }
