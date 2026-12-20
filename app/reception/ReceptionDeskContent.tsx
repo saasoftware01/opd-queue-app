@@ -211,6 +211,8 @@ export default function ReceptionDeskPage() {
   const [clinicCity, setClinicCity] = useState('');
   const [clinicAddress, setClinicAddress] = useState('');
   const [doctorEditName, setDoctorEditName] = useState('');
+  const [doctorEditDegree, setDoctorEditDegree] = useState('');
+  const [doctorEditDesignation, setDoctorEditDesignation] = useState('');
   const [doctorEditRoom, setDoctorEditRoom] = useState('');
   const [doctorEditFee, setDoctorEditFee] = useState('');
   const [doctorAccountPhone, setDoctorAccountPhone] = useState('');
@@ -1299,6 +1301,8 @@ export default function ReceptionDeskPage() {
   const openDoctorEdit = async () => {
     if (!currentDoctor) return;
     setDoctorEditName(currentDoctor.name || '');
+    setDoctorEditDegree(currentDoctor.degree || '');
+    setDoctorEditDesignation(currentDoctor.designation || '');
     setDoctorEditRoom(currentDoctor.room_number || '');
     setDoctorEditFee(String(currentDoctor.consultation_fee ?? 500));
     setClinicName(currentClinic?.name || '');
@@ -1331,6 +1335,8 @@ export default function ReceptionDeskPage() {
     if (!currentDoctor) return;
 
     const name = doctorEditName.trim();
+    const degree = doctorEditDegree.trim();
+    const designation = doctorEditDesignation.trim();
     const roomNumber = doctorEditRoom.trim();
     const fee = Number(doctorEditFee);
     const clinicNameValue = clinicName.trim();
@@ -1384,6 +1390,8 @@ export default function ReceptionDeskPage() {
         .from('doctors')
         .update({
           name,
+          degree: degree || null,
+          designation: designation || null,
           room_number: roomNumber,
           consultation_fee: fee,
           opd_timing: legacyTiming,
@@ -1407,6 +1415,8 @@ export default function ReceptionDeskPage() {
           ? {
               ...doctor,
               name,
+              degree: degree || null,
+              designation: designation || null,
               room_number: roomNumber,
               consultation_fee: fee,
               opd_timing: legacyTiming,
@@ -3377,6 +3387,12 @@ export default function ReceptionDeskPage() {
                   </label>
                   <label className="block text-xs font-bold text-slate-700">Room number
                     <input required value={doctorEditRoom} onChange={(event) => setDoctorEditRoom(event.target.value)} className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 outline-none transition focus:border-blue-400 focus:bg-white focus:ring-4 focus:ring-blue-100" />
+                  </label>
+                  <label className="block text-xs font-bold text-slate-700">Degree
+                    <input maxLength={120} value={doctorEditDegree} onChange={(event) => setDoctorEditDegree(event.target.value)} placeholder="e.g. MBBS, MD" className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 outline-none transition focus:border-blue-400 focus:bg-white focus:ring-4 focus:ring-blue-100" />
+                  </label>
+                  <label className="block text-xs font-bold text-slate-700">Designation
+                    <input maxLength={120} value={doctorEditDesignation} onChange={(event) => setDoctorEditDesignation(event.target.value)} placeholder="e.g. Consultant Cardiologist" className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 outline-none transition focus:border-blue-400 focus:bg-white focus:ring-4 focus:ring-blue-100" />
                   </label>
                   <label className="block text-xs font-bold text-slate-700 sm:col-span-2">Consultation fee
                     <span className="relative mt-1.5 block">

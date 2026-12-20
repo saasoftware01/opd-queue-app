@@ -167,6 +167,8 @@ interface DepartmentDirectoryRecord {
 interface DoctorDirectoryRecord {
   id: string;
   name: string | null;
+  degree: string | null;
+  designation: string | null;
   room_number: string | null;
   opd_shift: string | null;
   opd_timing: string | null;
@@ -213,6 +215,8 @@ function formatDoctorRating(rating: number): string {
 interface DoctorDirectoryItem {
   id: string;
   name: string;
+  degree: string | null;
+  designation: string | null;
   room_number: string;
   opd_shift: string;
   opd_timing: string;
@@ -1781,6 +1785,8 @@ function DoctorBookingDirectoryContent() {
 
   // Tickets linked to the signed-in patient account for today's tracker.
   const [trackerTickets, setTrackerTickets] = useState<ConfirmedTicket[]>([]);
+  const [expandedTrackerTicketId, setExpandedTrackerTicketId] = useState<string | null>(null);
+  const [expandedConfirmedTicketId, setExpandedConfirmedTicketId] = useState<string | null>(null);
   const [patientsAheadByTicketId, setPatientsAheadByTicketId] = useState<Record<string, number>>({});
   const [trackerLoading, setTrackerLoading] = useState(() => urlTicketSignature !== null);
   const [trackerError, setTrackerError] = useState('');
@@ -2111,6 +2117,8 @@ function DoctorBookingDirectoryContent() {
           return {
             id: doc.id,
             name: doc.name || 'Doctor',
+            degree: doc.degree?.trim() || null,
+            designation: doc.designation?.trim() || null,
             room_number: doc.room_number || 'Room 1',
             opd_shift: doc.opd_shift || 'Morning',
             opd_timing: doc.opd_timing || '10:00 AM - 01:30 PM',
@@ -3856,59 +3864,73 @@ function DoctorBookingDirectoryContent() {
                 </div>
               )}
 
-              {/* Consultation Details */}
-              <div className="space-y-3 text-xs border-y border-slate-100 py-4">
-                <div className="flex justify-between items-center">
-                  <span className="text-slate-400 font-medium">Patient:</span>
-                  <span className="font-bold text-slate-800">{confirmedTicket.patient_name}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-slate-400 font-medium">Clinic:</span>
-                  <span className="font-bold text-slate-800">{confirmedTicket.clinic_name}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-slate-400 font-medium">Doctor:</span>
-                  <span className="font-bold text-slate-800">{confirmedTicket.doctor_name} ({confirmedTicket.room_number})</span>
-                </div>
-                {!isSharedTicketViewer && (
-                <div className="flex justify-between items-center">
-                  <span className="text-slate-400 font-medium">Registered Mobile:</span>
-                  <span className="font-bold text-slate-800">+91 {confirmedTicket.phone}</span>
-                </div>
+              <button
+                type="button"
+                aria-expanded={expandedConfirmedTicketId === confirmedTicket.id}
+                aria-controls="confirmed-ticket-details"
+                onClick={() => setExpandedConfirmedTicketId((currentId) =>
+                  currentId === confirmedTicket.id ? null : confirmedTicket.id
                 )}
-                <div className="flex justify-between items-center">
-                  <span className="text-slate-400 font-medium">Status:</span>
-                  <span className={`font-black uppercase text-xs ${
-                    confirmedTicket.status === 'expired'
-                      ? 'text-slate-600'
-                      : confirmedTicket.status === 'cancelled'
-                      ? 'text-rose-600'
-                      : confirmedTicket.status === 'skipped'
-                      ? 'text-amber-600'
-                      : confirmedTicket.status === 'completed'
-                      ? 'text-emerald-600'
-                      : confirmedTicket.status === 'in-consultation'
-                      ? 'text-blue-600'
-                      : 'text-amber-600'
-                  }`}>
-                    {confirmedTicket.status === 'cancelled'
-                      ? 'Token Cancelled'
-                      : confirmedTicket.status === 'expired'
-                      ? 'Token Expired'
-                      : confirmedTicket.status === 'skipped'
-                      ? '⚠️ Token Skipped'
-                      : confirmedTicket.status === 'completed'
-                      ? '✅ Completed'
-                      : confirmedTicket.status === 'in-consultation'
-                      ? '🟢 Consulting Now'
-                      : '🟡 In Waiting Line'}
-                  </span>
-                </div>
-              </div>
+                className="flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
+              >
+                {expandedConfirmedTicketId === confirmedTicket.id ? 'Show less' : 'Show more details'}
+                <ChevronDown className={`h-4 w-4 transition-transform ${expandedConfirmedTicketId === confirmedTicket.id ? 'rotate-180' : ''}`} />
+              </button>
 
-              <p className="rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-center text-xs font-medium leading-relaxed text-blue-800">
-                Doctor consultation fees, if applicable, are payable directly at the clinic/hospital.
-              </p>
+              <div id="confirmed-ticket-details" hidden={expandedConfirmedTicketId !== confirmedTicket.id}>
+                <div className="space-y-3 border-y border-slate-100 py-4 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-slate-400">Patient:</span>
+                    <span className="font-bold text-slate-800">{confirmedTicket.patient_name}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-slate-400">Clinic:</span>
+                    <span className="font-bold text-slate-800">{confirmedTicket.clinic_name}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-slate-400">Doctor:</span>
+                    <span className="font-bold text-slate-800">{confirmedTicket.doctor_name} ({confirmedTicket.room_number})</span>
+                  </div>
+                  {!isSharedTicketViewer && (
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-slate-400">Registered Mobile:</span>
+                      <span className="font-bold text-slate-800">+91 {confirmedTicket.phone}</span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-slate-400">Status:</span>
+                    <span className={`text-xs font-black uppercase ${
+                      confirmedTicket.status === 'expired'
+                        ? 'text-slate-600'
+                        : confirmedTicket.status === 'cancelled'
+                        ? 'text-rose-600'
+                        : confirmedTicket.status === 'skipped'
+                        ? 'text-amber-600'
+                        : confirmedTicket.status === 'completed'
+                        ? 'text-emerald-600'
+                        : confirmedTicket.status === 'in-consultation'
+                        ? 'text-blue-600'
+                        : 'text-amber-600'
+                    }`}>
+                      {confirmedTicket.status === 'cancelled'
+                        ? 'Token Cancelled'
+                        : confirmedTicket.status === 'expired'
+                        ? 'Token Expired'
+                        : confirmedTicket.status === 'skipped'
+                        ? 'Token Skipped'
+                        : confirmedTicket.status === 'completed'
+                        ? 'Completed'
+                        : confirmedTicket.status === 'in-consultation'
+                        ? 'Consulting Now'
+                        : 'In Waiting Line'}
+                    </span>
+                  </div>
+                </div>
+
+                <p className="mt-4 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-center text-xs font-medium leading-relaxed text-blue-800">
+                  Doctor consultation fees, if applicable, are payable directly at the clinic/hospital.
+                </p>
+              </div>
 
               {/* Action Buttons */}
               <div className={confirmedTicket.status === 'waiting' ? 'grid grid-cols-2 gap-2.5' : 'space-y-2.5'}>
@@ -4188,18 +4210,32 @@ function DoctorBookingDirectoryContent() {
                           <h3 className="min-w-0 truncate text-sm font-extrabold leading-5 text-slate-900">{ticket.doctor_name}</h3>
                           <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold leading-none ${statusColor}`}>{statusLabel}</span>
                         </div>
-                        <p className="truncate text-xs font-semibold leading-5 text-slate-700">
-                          <span className="text-slate-400">Patient</span> · {ticket.patient_name}
-                        </p>
-                        <p className="truncate text-xs leading-5 text-slate-500">{ticket.clinic_name} · {ticket.room_number}</p>
-                        <p className="text-[11px] leading-4 text-slate-400">
-                          {ticket.slot_name} · {ticket.slot_start_time && ticket.slot_end_time
-                            ? formatDoctorSlotTiming({
-                              start_time: ticket.slot_start_time,
-                              end_time: ticket.slot_end_time,
-                            })
-                            : 'OPD slot'} · {ticket.booking_date}
-                        </p>
+                        <div id={`tracker-ticket-details-${ticket.id}`} hidden={expandedTrackerTicketId !== ticket.id}>
+                          <p className="truncate text-xs font-semibold leading-5 text-slate-700">
+                            <span className="text-slate-400">Patient</span> · {ticket.patient_name}
+                          </p>
+                          <p className="truncate text-xs leading-5 text-slate-500">{ticket.clinic_name} · {ticket.room_number}</p>
+                          <p className="text-[11px] leading-4 text-slate-400">
+                            {ticket.slot_name} · {ticket.slot_start_time && ticket.slot_end_time
+                              ? formatDoctorSlotTiming({
+                                start_time: ticket.slot_start_time,
+                                end_time: ticket.slot_end_time,
+                              })
+                              : 'OPD slot'} · {ticket.booking_date}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          aria-expanded={expandedTrackerTicketId === ticket.id}
+                          aria-controls={`tracker-ticket-details-${ticket.id}`}
+                          onClick={() => setExpandedTrackerTicketId((currentId) =>
+                            currentId === ticket.id ? null : ticket.id
+                          )}
+                          className="inline-flex min-h-8 items-center gap-1 text-[11px] font-bold text-blue-700 hover:text-blue-900"
+                        >
+                          {expandedTrackerTicketId === ticket.id ? 'Show less' : 'Show more details'}
+                          <ChevronDown className={`h-3.5 w-3.5 transition-transform ${expandedTrackerTicketId === ticket.id ? 'rotate-180' : ''}`} />
+                        </button>
                       </div>
                       <button
                         type="button"
@@ -4484,6 +4520,11 @@ function DoctorBookingDirectoryContent() {
                     <h2 id="doctor-modal-title" className="break-words text-xl font-black tracking-tight sm:text-2xl">
                       {isBookingView ? 'Book a token' : modalDoctor.name}
                     </h2>
+                    {!isBookingView && (modalDoctor.degree || modalDoctor.designation) && (
+                      <p className="mt-1 break-words text-xs font-semibold text-blue-100/80">
+                        {[modalDoctor.degree, modalDoctor.designation].filter(Boolean).join(' · ')}
+                      </p>
+                    )}
                     <p className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-blue-100/80">
                       <Building2 className="h-3.5 w-3.5 shrink-0" />
                       <span className="whitespace-normal break-words">{modalDoctor.clinic_name || 'Clinic'} · Room {modalDoctor.room_number}</span>

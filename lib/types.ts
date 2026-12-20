@@ -12,6 +12,8 @@ export interface Department {
 export interface Doctor {
   id: string;
   name: string;
+  degree?: string | null;
+  designation?: string | null;
   department_id: string;
   room_number: string;
   is_available: boolean;
