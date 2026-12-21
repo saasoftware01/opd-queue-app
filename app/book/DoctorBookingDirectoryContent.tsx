@@ -184,14 +184,10 @@ interface DoctorDirectoryRecord {
   is_listed?: boolean | null;
 }
 
-interface QueueMetricTicket {
+interface PublicDoctorMetric {
   doctor_id: string | null;
-  status: string;
-}
-
-interface DoctorRatingTicket {
-  doctor_id: string | null;
-  rating: number | null;
+  waiting_count: number;
+  average_rating: number | null;
 }
 
 interface TrackedDoctorDetails {
@@ -715,6 +711,35 @@ function DoctorBookingDirectoryContent() {
   const [historyTickets, setHistoryTickets] = useState<PatientHistoryTicket[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
+  const [confirmedTicket, setConfirmedTicket] = useState<ConfirmedTicket | null>(null);
+  const [isSharedTicketViewer, setIsSharedTicketViewer] = useState(false);
+  const [sharedTrackingCredential, setSharedTrackingCredential] = useState<string | null>(null);
+  const [copyTrackingLinkLoading, setCopyTrackingLinkLoading] = useState(false);
+  const [copyTrackingLinkMessage, setCopyTrackingLinkMessage] = useState('');
+  const [trackedDoctor, setTrackedDoctor] = useState<TrackedDoctorStatus | null>(null);
+  const [cancelLoading, setCancelLoading] = useState(false);
+  const [showCancelBookingModal, setShowCancelBookingModal] = useState(false);
+  const [cancelBookingError, setCancelBookingError] = useState('');
+  const [cancelBookingSucceeded, setCancelBookingSucceeded] = useState(false);
+  const [callAlertMessage, setCallAlertMessage] = useState('');
+  const [callAlertLoading, setCallAlertLoading] = useState(false);
+  const callAlertStatusRequestRef = useRef(0);
+  const [nowServingToken, setNowServingToken] = useState<string | null>(null);
+  const [patientsAhead, setPatientsAhead] = useState<number>(0);
+  const [trackerTickets, setTrackerTickets] = useState<ConfirmedTicket[]>([]);
+  const [expandedTrackerTicketId, setExpandedTrackerTicketId] = useState<string | null>(null);
+  const [expandedConfirmedTicketId, setExpandedConfirmedTicketId] = useState<string | null>(null);
+  const [patientsAheadByTicketId, setPatientsAheadByTicketId] = useState<Record<string, number>>({});
+  const [trackerLoading, setTrackerLoading] = useState(() => urlTicketSignature !== null);
+  const [trackerError, setTrackerError] = useState('');
+  const trackerRequestRef = useRef(0);
+  const [patientRating, setPatientRating] = useState(0);
+  const [patientFeedbackComment, setPatientFeedbackComment] = useState('');
+  const [ratingSaving, setRatingSaving] = useState(false);
+  const [ratingMessage, setRatingMessage] = useState('');
+  const [feedbackToast, setFeedbackToast] = useState('');
+  const [feedbackDismissedTicketIds, setFeedbackDismissedTicketIds] = useState<Record<string, true>>({});
+  const feedbackToastTimeoutRef = useRef<number | null>(null);
   const [callAlertPreference, setCallAlertPreference] = useState<{ userId: string; enabled: boolean } | null>(null);
 
   useEffect(() => {
@@ -808,6 +833,22 @@ function DoctorBookingDirectoryContent() {
       setPatientAccountProfileLoading(Boolean(user));
       setPatientAccountProfileError('');
       setReferralCopyMessage('');
+      trackerRequestRef.current += 1;
+      setConfirmedTicket(null);
+      setIsSharedTicketViewer(false);
+      setSharedTrackingCredential(null);
+      setTrackerTickets([]);
+      setTrackerError('');
+      setTrackerLoading(false);
+      setHistoryTickets([]);
+      setHistoryError('');
+      setHistoryLoading(false);
+      setShowHistory(false);
+      setActiveTab('DIRECTORY');
+      setShowCancelBookingModal(false);
+      setCancelBookingError('');
+      setCancelBookingSucceeded(false);
+      setTrackedDoctor(null);
     }
     const profileDetails = getPatientProfileDetails(user);
     setPatientName(profileDetails.fullName);
@@ -833,7 +874,7 @@ function DoctorBookingDirectoryContent() {
       setCallAlertPreference({ userId: user.id, enabled: false });
     }
     setShowAuthModal(false);
-  }, [setShowPatientSettingsModal, setShowAuthModal]);
+  }, [setShowPatientSettingsModal, setShowAuthModal, setShowCancelBookingModal]);
 
   const fetchPatientAccountProfile = useCallback(async (userId: string) => {
     const { data, error } = await patientSupabase
@@ -1729,6 +1770,7 @@ function DoctorBookingDirectoryContent() {
         accountHistoryRequest,
         phoneHistoryRequest,
       ]);
+      if (patientAccountProfileUserIdRef.current !== currentUser?.id) return;
       if (accountHistory.error) throw accountHistory.error;
       if (phoneHistory?.error) throw phoneHistory.error;
 
@@ -1750,27 +1792,17 @@ function DoctorBookingDirectoryContent() {
           .slice(0, 25)
       );
     } catch (error: unknown) {
+      if (patientAccountProfileUserIdRef.current !== currentUser?.id) return;
       console.error('Patient history lookup failed:', error);
       setHistoryError(getErrorMessage(error, 'Could not load your booking history.'));
     } finally {
-      setHistoryLoading(false);
+      if (patientAccountProfileUserIdRef.current === currentUser?.id) {
+        setHistoryLoading(false);
+      }
     }
   };
   
   // Confirmed slip / Active tracked ticket
-  const [confirmedTicket, setConfirmedTicket] = useState<ConfirmedTicket | null>(null);
-  const [isSharedTicketViewer, setIsSharedTicketViewer] = useState(false);
-  const [sharedTrackingCredential, setSharedTrackingCredential] = useState<string | null>(null);
-  const [copyTrackingLinkLoading, setCopyTrackingLinkLoading] = useState(false);
-  const [copyTrackingLinkMessage, setCopyTrackingLinkMessage] = useState('');
-  const [trackedDoctor, setTrackedDoctor] = useState<TrackedDoctorStatus | null>(null);
-  const [cancelLoading, setCancelLoading] = useState(false);
-  const [showCancelBookingModal, setShowCancelBookingModal] = useState(false);
-  const [cancelBookingError, setCancelBookingError] = useState('');
-  const [cancelBookingSucceeded, setCancelBookingSucceeded] = useState(false);
-  const [callAlertMessage, setCallAlertMessage] = useState('');
-  const [callAlertLoading, setCallAlertLoading] = useState(false);
-  const callAlertStatusRequestRef = useRef(0);
   const callAlertTicketId = confirmedTicket?.id;
   const callAlertTicketStatus = confirmedTicket?.status;
   const callAlertsEnabled = Boolean(
@@ -1780,24 +1812,6 @@ function DoctorBookingDirectoryContent() {
   );
 
   // Live queue tracking counters
-  const [nowServingToken, setNowServingToken] = useState<string | null>(null);
-  const [patientsAhead, setPatientsAhead] = useState<number>(0);
-
-  // Tickets linked to the signed-in patient account for today's tracker.
-  const [trackerTickets, setTrackerTickets] = useState<ConfirmedTicket[]>([]);
-  const [expandedTrackerTicketId, setExpandedTrackerTicketId] = useState<string | null>(null);
-  const [expandedConfirmedTicketId, setExpandedConfirmedTicketId] = useState<string | null>(null);
-  const [patientsAheadByTicketId, setPatientsAheadByTicketId] = useState<Record<string, number>>({});
-  const [trackerLoading, setTrackerLoading] = useState(() => urlTicketSignature !== null);
-  const [trackerError, setTrackerError] = useState('');
-  const trackerRequestRef = useRef(0);
-  const [patientRating, setPatientRating] = useState(0);
-  const [patientFeedbackComment, setPatientFeedbackComment] = useState('');
-  const [ratingSaving, setRatingSaving] = useState(false);
-  const [ratingMessage, setRatingMessage] = useState('');
-  const [feedbackToast, setFeedbackToast] = useState('');
-  const [feedbackDismissedTicketIds, setFeedbackDismissedTicketIds] = useState<Record<string, true>>({});
-  const feedbackToastTimeoutRef = useRef<number | null>(null);
   const showPatientFeedbackModal = Boolean(
     confirmedTicket
     && confirmedTicket.status === 'completed'
@@ -2052,7 +2066,7 @@ function DoctorBookingDirectoryContent() {
       try {
         if (directoryRefreshKey === 0) setLoading(true);
         // Safe parallel queries using allSettled so one table never breaks the others
-        const [docRes, clinicsRes, deptsRes, slotsRes, ticketsRes, ratingsRes] = await Promise.allSettled([
+        const [docRes, clinicsRes, deptsRes, slotsRes, metricsRes] = await Promise.allSettled([
           patientSupabase.from('doctors').select('*').order('created_at', { ascending: false }),
           patientSupabase.from('clinics').select('id, name, city, address'),
           patientSupabase.from('departments').select('id, name'),
@@ -2061,15 +2075,8 @@ function DoctorBookingDirectoryContent() {
             .select('id, doctor_id, slot_name, start_time, end_time, is_active')
             .eq('is_active', true),
           patientSupabase
-            .from('tickets')
-            .select('id, doctor_id, status')
-            .eq('booking_date', getClinicDateString())
-          ,
-          patientSupabase
-            .from('tickets')
-            .select('doctor_id, rating')
-            .eq('status', 'completed')
-            .not('rating', 'is', null)
+            .from('doctor_public_metrics')
+            .select('doctor_id, waiting_count, average_rating')
         ]);
 
         const docData: DoctorDirectoryRecord[] = docRes.status === 'fulfilled' && docRes.value.data ? docRes.value.data : [];
@@ -2077,9 +2084,10 @@ function DoctorBookingDirectoryContent() {
         const deptsData: DepartmentDirectoryRecord[] = deptsRes.status === 'fulfilled' && deptsRes.value.data ? deptsRes.value.data : [];
         if (slotsRes.status === 'rejected') throw slotsRes.reason;
         if (slotsRes.value.error) throw slotsRes.value.error;
+        if (metricsRes.status === 'rejected') throw metricsRes.reason;
+        if (metricsRes.value.error) throw metricsRes.value.error;
         const slotsData: DoctorSlot[] = slotsRes.value.data || [];
-        const todayTickets: QueueMetricTicket[] = ticketsRes.status === 'fulfilled' && ticketsRes.value.data ? ticketsRes.value.data : [];
-        const ratingTickets: DoctorRatingTicket[] = ratingsRes.status === 'fulfilled' && ratingsRes.value.data ? ratingsRes.value.data : [];
+        const publicMetrics = (metricsRes.value.data || []) as PublicDoctorMetric[];
 
         if (!isMounted) return;
 
@@ -2097,22 +2105,17 @@ function DoctorBookingDirectoryContent() {
           doctorSlots.push(slot);
           slotsByDoctor.set(slot.doctor_id, doctorSlots);
         });
-        const ratingMap = new Map<string, { total: number; count: number }>();
-        ratingTickets.forEach((ticket) => {
-          if (!ticket.doctor_id || ticket.rating == null) return;
-          const current = ratingMap.get(ticket.doctor_id) || { total: 0, count: 0 };
-          current.total += ticket.rating;
-          current.count += 1;
-          ratingMap.set(ticket.doctor_id, current);
-        });
+        const metricsByDoctor = new Map(
+          publicMetrics
+            .filter((metric): metric is PublicDoctorMetric & { doctor_id: string } => Boolean(metric.doctor_id))
+            .map((metric) => [metric.doctor_id, metric])
+        );
 
         const formatted: DoctorDirectoryItem[] = docData.map(doc => {
           const clinic = doc.clinic_id ? clinicMap.get(doc.clinic_id) : null;
           const deptName = doc.department_id ? deptMap.get(doc.department_id) : null;
 
-          const docTickets = todayTickets.filter(ticket => ticket.doctor_id === doc.id);
-          const waitingCount = docTickets.filter(ticket => ticket.status === 'waiting').length;
-          const rating = ratingMap.get(doc.id);
+          const metrics = metricsByDoctor.get(doc.id);
 
           return {
             id: doc.id,
@@ -2132,10 +2135,10 @@ function DoctorBookingDirectoryContent() {
             clinic_address: clinic?.address?.trim() || '',
             department_id: doc.department_id || null,
             department_name: deptName || 'General OPD',
-            waiting_count: waitingCount,
+            waiting_count: metrics?.waiting_count ?? 0,
             opd_status: doc.opd_status || 'ACTIVE',
             broadcast_message: doc.broadcast_message || null,
-            rating: rating ? rating.total / rating.count : 3,
+            rating: metrics?.average_rating ?? 3,
             is_listed: doc.is_listed !== false && clinic?.is_listed !== false,
           };
         });
@@ -2198,55 +2201,26 @@ function DoctorBookingDirectoryContent() {
       isRefreshingMetrics = true;
 
       try {
-        const [ticketsResult, ratingsResult] = await Promise.all([
-          patientSupabase
-            .from('tickets')
-            .select('doctor_id, status')
-            .eq('booking_date', getClinicDateString()),
-          patientSupabase
-            .from('tickets')
-            .select('doctor_id, rating')
-            .eq('status', 'completed')
-            .not('rating', 'is', null),
-        ]);
+        const { data: metrics, error } = await patientSupabase
+          .from('doctor_public_metrics')
+          .select('doctor_id, waiting_count, average_rating');
 
-        if (ticketsResult.error) throw ticketsResult.error;
-        if (ratingsResult.error) throw ratingsResult.error;
+        if (error) throw error;
         if (!isActive) return;
         setQueueRefreshFailed(false);
 
-        const tickets = (ticketsResult.data || []) as QueueMetricTicket[];
-        const ratingTickets = (ratingsResult.data || []) as DoctorRatingTicket[];
-        const metricsByDoctor = new Map<string, {
-          waitingCount: number;
-        }>();
-        const ratingByDoctor = new Map<string, { total: number; count: number }>();
-
-        tickets.forEach((ticket) => {
-          if (!ticket.doctor_id) return;
-          const metrics = metricsByDoctor.get(ticket.doctor_id) || {
-            waitingCount: 0,
-          };
-
-          if (ticket.status === 'waiting') metrics.waitingCount += 1;
-          metricsByDoctor.set(ticket.doctor_id, metrics);
-        });
-
-        ratingTickets.forEach((ticket) => {
-          if (!ticket.doctor_id || ticket.rating == null) return;
-          const rating = ratingByDoctor.get(ticket.doctor_id) || { total: 0, count: 0 };
-          rating.total += ticket.rating;
-          rating.count += 1;
-          ratingByDoctor.set(ticket.doctor_id, rating);
-        });
+        const metricsByDoctor = new Map(
+          ((metrics || []) as PublicDoctorMetric[])
+            .filter((metric): metric is PublicDoctorMetric & { doctor_id: string } => Boolean(metric.doctor_id))
+            .map((metric) => [metric.doctor_id, metric])
+        );
 
         setDoctors((currentDoctors) => currentDoctors.map((doctor) => {
-          const metrics = metricsByDoctor.get(doctor.id);
-          const rating = ratingByDoctor.get(doctor.id);
+          const publicMetric = metricsByDoctor.get(doctor.id);
           return {
             ...doctor,
-            waiting_count: metrics?.waitingCount || 0,
-            rating: rating ? rating.total / rating.count : 3,
+            waiting_count: publicMetric?.waiting_count ?? 0,
+            rating: publicMetric?.average_rating ?? 3,
           };
         }));
       } catch (error: unknown) {
@@ -2358,11 +2332,20 @@ function DoctorBookingDirectoryContent() {
     if (!confirmedTicketId) return;
 
     const activeTicketId = confirmedTicketId;
+    const activeUserId = currentUser?.id ?? null;
+    let isActive = true;
 
     async function syncLiveQueuePosition() {
+      const requestIsCurrent = () => isActive && (
+        sharedTrackingCredential !== null
+        || (activeUserId !== null && patientAccountProfileUserIdRef.current === activeUserId)
+      );
+      if (!requestIsCurrent()) return;
+
       try {
         if (sharedTrackingCredential) {
           const snapshot = await fetchSharedTrackingSnapshot(sharedTrackingCredential);
+          if (!requestIsCurrent()) return;
           setTrackerError('');
           setConfirmedTicket((previous) => previous
             ? { ...previous, ...toSharedConfirmedTicket(snapshot) }
@@ -2378,6 +2361,7 @@ function DoctorBookingDirectoryContent() {
           .eq('id', activeTicketId)
           .single();
 
+        if (!requestIsCurrent()) return;
         if (currentTicketError) throw currentTicketError;
 
         if (currentT) {
@@ -2427,6 +2411,7 @@ function DoctorBookingDirectoryContent() {
               .eq('booking_date', currentT.booking_date)
               .eq('status', 'waiting'),
           ]);
+          if (!requestIsCurrent()) return;
           if (inCabinError) throw inCabinError;
           if (waitingError) throw waitingError;
 
@@ -2439,7 +2424,7 @@ function DoctorBookingDirectoryContent() {
         }
       } catch (err) {
         console.error('Queue sync error:', err);
-        if (sharedTrackingCredential) {
+        if (requestIsCurrent() && sharedTrackingCredential) {
           setTrackerError(getErrorMessage(err, 'Unable to refresh the shared token.'));
         }
       }
@@ -2451,7 +2436,10 @@ function DoctorBookingDirectoryContent() {
       const refreshInterval = window.setInterval(() => {
         void syncLiveQueuePosition();
       }, 5000);
-      return () => window.clearInterval(refreshInterval);
+      return () => {
+        isActive = false;
+        window.clearInterval(refreshInterval);
+      };
     }
 
     const channel = patientSupabase
@@ -2466,9 +2454,10 @@ function DoctorBookingDirectoryContent() {
       .subscribe();
 
     return () => {
+      isActive = false;
       patientSupabase.removeChannel(channel);
     };
-  }, [confirmedTicketId, sharedTrackingCredential]);
+  }, [confirmedTicketId, sharedTrackingCredential, currentUser?.id]);
 
   useEffect(() => {
     if (!confirmedTicketId || !confirmedTicketSlotId || sharedTrackingCredential) return;
@@ -2757,6 +2746,7 @@ function DoctorBookingDirectoryContent() {
         throw new Error('The booking response was invalid.');
       }
 
+      if (patientAccountProfileUserIdRef.current !== currentUser.id) return;
       setConfirmedTicket({
         id: ticketData.id,
         patient_user_id: currentUser.id,
@@ -2980,6 +2970,7 @@ function DoctorBookingDirectoryContent() {
               .eq('patient_user_id', currentUser.id)
               .maybeSingle();
 
+            if (!isActive) return;
             if (ownerLookupError) throw ownerLookupError;
             if (ownedTicket) {
               const status = ownedTicket.booking_date < getClinicDateString()
@@ -3738,7 +3729,7 @@ function DoctorBookingDirectoryContent() {
               </p>
               {isSharedTicketViewer && (
                 <p className="mt-3 rounded-xl bg-white/15 px-3 py-2 text-xs font-semibold text-white">
-                  Read-only shared view. Only the booking account can manage this token.
+                  Read-only shared view. Signing in opens only your account; it won&apos;t unlock this ticket.
                 </p>
               )}
               {isSharedTicketViewer && trackerError && (
@@ -3967,10 +3958,8 @@ function DoctorBookingDirectoryContent() {
                   type="button"
                   onClick={() => window.print()}
                   className={`w-full px-2 py-3 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold transition-colors cursor-pointer flex items-center justify-center gap-2 ${
-                    isSharedTicketViewer ? 'mx-auto max-w-xs' : ''
-                  } ${
                     isSharedTicketViewer && confirmedTicket.status === 'waiting'
-                      ? 'col-span-2 justify-self-center'
+                      ? 'col-span-2'
                       : ''
                   }`}
                 >
