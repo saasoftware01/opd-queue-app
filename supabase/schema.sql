@@ -152,8 +152,7 @@ alter table public.doctors enable row level security;
 alter table public.doctor_slots enable row level security;
 alter table public.tickets enable row level security;
 
--- 6. Create policies for public access (or authenticated staff)
--- For easy setup and demo, we allow public read/write access. You can tighten this with Supabase Auth later.
+-- 6. Create policies for public catalog access.
 create policy "Allow public read access on departments" on public.departments for select using (true);
 create policy "Allow public insert/update on departments" on public.departments for all using (true);
 
@@ -162,8 +161,7 @@ create policy "Allow public insert/update on doctors" on public.doctors for all 
 
 create policy "Allow public read access on doctor slots" on public.doctor_slots for select using (true);
 
-create policy "Allow public read access on tickets" on public.tickets for select using (true);
-create policy "Allow public insert/update on tickets" on public.tickets for all using (true);
+-- Ticket access policies are installed by a migration after ownership columns exist.
 
 -- 7. Enable Supabase Realtime for live updates on queue screens
 do $$
