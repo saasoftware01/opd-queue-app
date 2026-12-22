@@ -1,7 +1,10 @@
-export const MAX_SELF_SERVICE_BOOKINGS_PER_DAY = 2;
+export const DEFAULT_SELF_SERVICE_BOOKINGS_PER_DAY = 2;
+export const MIN_SELF_SERVICE_BOOKINGS_PER_DAY = 1;
+export const MAX_SELF_SERVICE_BOOKINGS_PER_DAY = 50;
 
-export const SELF_SERVICE_DAILY_LIMIT_MESSAGE =
-  'Daily online booking limit reached (maximum 2 bookings per day). Please visit or call the clinic reception desk for additional bookings.';
+export function getSelfServiceDailyLimitMessage(maxBookingsPerDay: number) {
+  return `Daily online booking limit reached (maximum ${maxBookingsPerDay} bookings per day). Please visit or call the clinic reception desk for additional bookings.`;
+}
 
 export const DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE =
   "You already have an active token for this doctor's shift.";

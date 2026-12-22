@@ -215,7 +215,26 @@ begin
   on conflict do nothing;
 end $$;
 
--- Clinic-level online booking fee configuration
+-- Platform and clinic-level online booking settings
+create table if not exists public.platform_settings (
+  id uuid primary key default gen_random_uuid(),
+  is_globally_free boolean not null default true,
+  platform_fee numeric(10, 2) not null default 5.00,
+  enforce_referral_system boolean not null default false,
+  max_bookings_per_day integer not null default 2,
+  updated_at timestamptz not null default now(),
+  constraint platform_settings_max_bookings_per_day_check
+    check (max_bookings_per_day between 1 and 50)
+);
+
+insert into public.platform_settings (id)
+select gen_random_uuid()
+where not exists (select 1 from public.platform_settings);
+
+alter table public.platform_settings enable row level security;
+revoke all on table public.platform_settings from public, anon, authenticated;
+grant all on table public.platform_settings to service_role;
+
 create table if not exists public.clinic_fee_settings (
   id uuid primary key default gen_random_uuid(),
   clinic_id text not null unique,

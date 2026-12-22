@@ -3,8 +3,9 @@ import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE,
+  getSelfServiceDailyLimitMessage,
   MAX_SELF_SERVICE_BOOKINGS_PER_DAY,
-  SELF_SERVICE_DAILY_LIMIT_MESSAGE,
+  MIN_SELF_SERVICE_BOOKINGS_PER_DAY,
 } from '@/lib/opd-booking-limits';
 import {
   getRazorpayConfiguration,
@@ -71,7 +72,7 @@ export async function completeRazorpayBookingPayment(
     throw new BookingPaymentError('A different payment is already linked to this booking.', 409);
   }
 
-  const { data: dailyBookingCount, error: dailyBookingCountError } = await admin.rpc(
+  const { data: dailyBookingStatus, error: dailyBookingStatusError } = await admin.rpc(
     'count_patient_daily_self_service_bookings',
     {
       p_patient_user_id: bookingPayment.patient_user_id,
@@ -80,16 +81,28 @@ export async function completeRazorpayBookingPayment(
       p_booking_payment_id: bookingPayment.id,
     }
   );
-  if (dailyBookingCountError) {
-    console.error('Daily token limit check failed before payment capture:', dailyBookingCountError);
+  if (dailyBookingStatusError) {
+    console.error('Daily token limit check failed before payment capture:', dailyBookingStatusError);
     throw new BookingPaymentError('Unable to verify today’s token limit. Please retry later.', 503);
   }
-  if (typeof dailyBookingCount !== 'number' || !Number.isInteger(dailyBookingCount)) {
-    console.error('Daily token limit check returned an invalid count:', dailyBookingCount);
+  if (
+    dailyBookingStatus === null
+    || typeof dailyBookingStatus !== 'object'
+    || Array.isArray(dailyBookingStatus)
+    || typeof dailyBookingStatus.booking_count !== 'number'
+    || !Number.isInteger(dailyBookingStatus.booking_count)
+    || typeof dailyBookingStatus.max_bookings_per_day !== 'number'
+    || !Number.isInteger(dailyBookingStatus.max_bookings_per_day)
+    || dailyBookingStatus.max_bookings_per_day < MIN_SELF_SERVICE_BOOKINGS_PER_DAY
+    || dailyBookingStatus.max_bookings_per_day > MAX_SELF_SERVICE_BOOKINGS_PER_DAY
+  ) {
+    console.error('Daily token limit check returned an invalid status:', dailyBookingStatus);
     throw new BookingPaymentError('Unable to verify today’s token limit. Please retry later.', 500);
   }
-  if (dailyBookingCount >= MAX_SELF_SERVICE_BOOKINGS_PER_DAY) {
-    throw new BookingPaymentError(SELF_SERVICE_DAILY_LIMIT_MESSAGE, 409);
+  const maxBookingsPerDay = dailyBookingStatus.max_bookings_per_day;
+  const dailyBookingLimitMessage = getSelfServiceDailyLimitMessage(maxBookingsPerDay);
+  if (dailyBookingStatus.booking_count >= maxBookingsPerDay) {
+    throw new BookingPaymentError(dailyBookingLimitMessage, 409);
   }
 
   let razorpayPayment: RazorpayPayment;
@@ -175,7 +188,7 @@ export async function completeRazorpayBookingPayment(
       && ticketError.message.toLowerCase().includes('daily online booking limit')
     ) {
       throw new BookingPaymentError(
-        `Payment was confirmed, but the self-service booking limit prevented token creation. ${SELF_SERVICE_DAILY_LIMIT_MESSAGE} Contact the clinic for payment assistance.`,
+        `Payment was confirmed, but the self-service booking limit prevented token creation. ${ticketError.message} Contact the clinic for payment assistance.`,
         409
       );
     }

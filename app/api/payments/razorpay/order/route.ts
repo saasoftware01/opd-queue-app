@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { getClinicDateString, getClinicDateTimeParts } from '@/lib/clinic-day';
 import {
   DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE,
+  getSelfServiceDailyLimitMessage,
   MAX_SELF_SERVICE_BOOKINGS_PER_DAY,
-  SELF_SERVICE_DAILY_LIMIT_MESSAGE,
+  MIN_SELF_SERVICE_BOOKINGS_PER_DAY,
 } from '@/lib/opd-booking-limits';
 import { authenticatePatientRequest, isPatientAuthFailure } from '@/lib/server/patient-auth';
 import { isWithinClinicGeofence } from '@/lib/clinic-geofence';
@@ -256,7 +257,7 @@ export async function POST(request: Request) {
       }, { status: 409 });
     }
 
-    const { data: dailyBookingCount, error: dailyBookingCountError } = await auth.admin.rpc(
+    const { data: dailyBookingStatus, error: dailyBookingStatusError } = await auth.admin.rpc(
       'count_patient_daily_self_service_bookings',
       {
         p_patient_user_id: auth.user.id,
@@ -266,22 +267,34 @@ export async function POST(request: Request) {
       }
     );
 
-    if (dailyBookingCountError) {
-      console.error('Online booking daily token limit check failed:', dailyBookingCountError);
-      if (dailyBookingCountError.code === 'PGRST202' || dailyBookingCountError.code === '42883') {
+    if (dailyBookingStatusError) {
+      console.error('Online booking daily token limit check failed:', dailyBookingStatusError);
+      if (dailyBookingStatusError.code === 'PGRST202' || dailyBookingStatusError.code === '42883') {
         return Response.json({
-          error: 'The self-service booking limit is not installed in Supabase. Apply migration 20261129000100_limit_patient_daily_tokens.sql.',
+          error: 'The configured self-service booking limit is not installed in Supabase. Apply migrations through 20261222000100_admin_max_bookings_per_day.sql.',
         }, { status: 503 });
       }
       return Response.json({ error: 'Unable to verify today’s token limit.' }, { status: 500 });
     }
 
-    if (typeof dailyBookingCount !== 'number' || !Number.isInteger(dailyBookingCount)) {
-      console.error('Online booking daily token limit check returned an invalid count:', dailyBookingCount);
-      return Response.json({ error: 'Unable to verify today’s token limit.' }, { status: 500 });
+    if (
+      !isRecord(dailyBookingStatus)
+      || typeof dailyBookingStatus.booking_count !== 'number'
+      || !Number.isInteger(dailyBookingStatus.booking_count)
+      || typeof dailyBookingStatus.max_bookings_per_day !== 'number'
+      || !Number.isInteger(dailyBookingStatus.max_bookings_per_day)
+      || dailyBookingStatus.max_bookings_per_day < MIN_SELF_SERVICE_BOOKINGS_PER_DAY
+      || dailyBookingStatus.max_bookings_per_day > MAX_SELF_SERVICE_BOOKINGS_PER_DAY
+    ) {
+      console.error('Online booking daily token limit check returned an invalid status:', dailyBookingStatus);
+      return Response.json({
+        error: 'The configured self-service booking limit is not installed in Supabase. Apply migrations through 20261222000100_admin_max_bookings_per_day.sql.',
+      }, { status: 503 });
     }
-    if (dailyBookingCount >= MAX_SELF_SERVICE_BOOKINGS_PER_DAY) {
-      return Response.json({ error: SELF_SERVICE_DAILY_LIMIT_MESSAGE }, { status: 409 });
+    const maxBookingsPerDay = dailyBookingStatus.max_bookings_per_day;
+    const dailyBookingLimitMessage = getSelfServiceDailyLimitMessage(maxBookingsPerDay);
+    if (dailyBookingStatus.booking_count >= maxBookingsPerDay) {
+      return Response.json({ error: dailyBookingLimitMessage }, { status: 409 });
     }
 
     const { data: bookingDecision, error: bookingDecisionError } = await auth.admin.rpc(
@@ -315,7 +328,7 @@ export async function POST(request: Request) {
         bookingDecisionError.code === '23514'
         && bookingDecisionError.message.toLowerCase().includes('daily online booking limit')
       ) {
-        return Response.json({ error: SELF_SERVICE_DAILY_LIMIT_MESSAGE }, { status: 409 });
+        return Response.json({ error: bookingDecisionError.message }, { status: 409 });
       }
       if (bookingDecisionError.code === 'PGRST202' || bookingDecisionError.code === '42883') {
         return Response.json({
@@ -344,7 +357,16 @@ export async function POST(request: Request) {
       }, { status: 409 });
     }
     if (bookingDecision.mode === 'daily_limit') {
-      return Response.json({ error: SELF_SERVICE_DAILY_LIMIT_MESSAGE }, { status: 409 });
+      const decisionLimit = bookingDecision.max_bookings_per_day;
+      const currentLimit = typeof decisionLimit === 'number'
+        && Number.isInteger(decisionLimit)
+        && decisionLimit >= MIN_SELF_SERVICE_BOOKINGS_PER_DAY
+        && decisionLimit <= MAX_SELF_SERVICE_BOOKINGS_PER_DAY
+        ? decisionLimit
+        : maxBookingsPerDay;
+      return Response.json({
+        error: getSelfServiceDailyLimitMessage(currentLimit),
+      }, { status: 409 });
     }
     if (bookingDecision.mode === 'free') {
       if (!isRecord(bookingDecision.ticket)) {
