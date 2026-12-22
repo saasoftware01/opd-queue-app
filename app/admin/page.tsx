@@ -31,6 +31,10 @@ import {
 import { supabase } from '@/lib/supabase/client';
 import PasswordInput from '@/app/components/PasswordInput';
 import SuccessToast from '@/app/components/SuccessToast';
+import {
+  MAX_SELF_SERVICE_BOOKINGS_PER_DAY,
+  MIN_SELF_SERVICE_BOOKINGS_PER_DAY,
+} from '@/lib/opd-booking-limits';
 
 type AdminView = 'overview' | 'clinics' | 'patients' | 'audit';
 type DirectoryEntity = 'clinic' | 'doctor';
@@ -530,6 +534,7 @@ export default function AdminPage() {
                 <MetricCard label="Completed today" value={overview?.completedToday} icon={CheckCircle2} />
               </div>
               <PlatformSettingsCard accessToken={session.access_token} />
+              <MaxBookingsPerDayCard accessToken={session.access_token} />
               <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                 <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
                   <div>
@@ -776,6 +781,7 @@ interface PlatformSettingsData {
   is_globally_free: boolean;
   platform_fee: number;
   enforce_referral_system: boolean;
+  max_bookings_per_day: number;
 }
 
 function isPlatformSettingsData(value: unknown): value is PlatformSettingsData {
@@ -784,7 +790,11 @@ function isPlatformSettingsData(value: unknown): value is PlatformSettingsData {
   return typeof settings.is_globally_free === 'boolean'
     && typeof settings.platform_fee === 'number'
     && Number.isFinite(settings.platform_fee)
-    && typeof settings.enforce_referral_system === 'boolean';
+    && typeof settings.enforce_referral_system === 'boolean'
+    && typeof settings.max_bookings_per_day === 'number'
+    && Number.isInteger(settings.max_bookings_per_day)
+    && settings.max_bookings_per_day >= MIN_SELF_SERVICE_BOOKINGS_PER_DAY
+    && settings.max_bookings_per_day <= MAX_SELF_SERVICE_BOOKINGS_PER_DAY;
 }
 
 function PlatformSettingsCard({ accessToken }: { accessToken: string }) {
@@ -844,7 +854,6 @@ function PlatformSettingsCard({ accessToken }: { accessToken: string }) {
       setToast({ type: 'error', message: 'Enter a valid platform fee with up to two decimal places.' });
       return;
     }
-
     setSaving(true);
     setToast(null);
     try {
@@ -880,7 +889,6 @@ function PlatformSettingsCard({ accessToken }: { accessToken: string }) {
     || fee < 0
     || fee > 99999999.99
     || Number(fee.toFixed(2)) !== fee;
-
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="mb-5">
@@ -968,7 +976,7 @@ function PlatformSettingsCard({ accessToken }: { accessToken: string }) {
             </div>
           </fieldset>
 
-          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+          <div>
             <label className="block">
               <span className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm font-semibold text-slate-800">Standard Platform Fee</span>
@@ -997,7 +1005,8 @@ function PlatformSettingsCard({ accessToken }: { accessToken: string }) {
                 Saved value is retained while Global Free Mode is active.
               </span>
             </label>
-
+          </div>
+          <div className="flex justify-end">
             <button
               type="submit"
               disabled={saving || invalidFee}
@@ -1009,6 +1018,159 @@ function PlatformSettingsCard({ accessToken }: { accessToken: string }) {
           </div>
         </form>
       ) : null}
+    </section>
+  );
+}
+
+function MaxBookingsPerDayCard({ accessToken }: { accessToken: string }) {
+  const [maxBookingsPerDay, setMaxBookingsPerDay] = useState('');
+  const [settingsLoading, setSettingsLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadLimit() {
+      try {
+        const response = await fetch('/api/admin/platform-settings', {
+          headers: { authorization: `Bearer ${accessToken}` },
+          cache: 'no-store',
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Unable to load the daily booking limit.');
+        if (!isPlatformSettingsData(result.data)) throw new Error('The daily booking limit response was invalid.');
+        if (active) setMaxBookingsPerDay(String(result.data.max_bookings_per_day));
+      } catch (error) {
+        if (active) setLoadError(error instanceof Error ? error.message : 'Unable to load the daily booking limit.');
+      } finally {
+        if (active) setSettingsLoading(false);
+      }
+    }
+
+    void loadLimit();
+    return () => { active = false; };
+  }, [accessToken, loadAttempt]);
+
+  useEffect(() => {
+    if (!message) return;
+    const timeout = window.setTimeout(() => setMessage(null), 4000);
+    return () => window.clearTimeout(timeout);
+  }, [message]);
+
+  async function handleSave(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const limit = Number(maxBookingsPerDay);
+    if (
+      !maxBookingsPerDay.trim()
+      || !Number.isInteger(limit)
+      || limit < MIN_SELF_SERVICE_BOOKINGS_PER_DAY
+      || limit > MAX_SELF_SERVICE_BOOKINGS_PER_DAY
+    ) {
+      setMessage({ type: 'error', text: 'Max bookings per day must be a whole number between 1 and 50.' });
+      return;
+    }
+
+    setSaving(true);
+    setMessage(null);
+    try {
+      const response = await fetch('/api/admin/platform-settings', {
+        method: 'PATCH',
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ max_bookings_per_day: limit }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to save the daily booking limit.');
+      if (!isPlatformSettingsData(result.data)) throw new Error('The saved daily booking limit response was invalid.');
+
+      setMaxBookingsPerDay(String(result.data.max_bookings_per_day));
+      setMessage({ type: 'success', text: 'Max bookings per day saved successfully.' });
+    } catch (error) {
+      setMessage({ type: 'error', text: error instanceof Error ? error.message : 'Unable to save the daily booking limit.' });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const limit = Number(maxBookingsPerDay);
+  const invalidLimit = !maxBookingsPerDay.trim()
+    || !Number.isInteger(limit)
+    || limit < MIN_SELF_SERVICE_BOOKINGS_PER_DAY
+    || limit > MAX_SELF_SERVICE_BOOKINGS_PER_DAY;
+
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="mb-4">
+        <p className="text-sm font-semibold text-blue-700">Booking controls</p>
+        <h3 className="mt-1 text-lg font-bold">Max Bookings / Day</h3>
+        <p className="mt-1 text-sm text-slate-500">
+          Applies per patient account and matching mobile number; allowed range is 1 to 50.
+        </p>
+      </div>
+      {message && (
+        <p
+          role={message.type === 'error' ? 'alert' : 'status'}
+          aria-live={message.type === 'error' ? 'assertive' : 'polite'}
+          className={`mb-4 rounded-lg px-3 py-2 text-sm ${
+            message.type === 'success'
+              ? 'bg-emerald-50 text-emerald-800'
+              : 'bg-rose-50 text-rose-800'
+          }`}
+        >
+          {message.text}
+        </p>
+      )}
+      {settingsLoading ? (
+        <p className="flex items-center gap-2 py-2 text-sm text-slate-500" role="status">
+          <LoaderCircle className="h-4 w-4 animate-spin" /> Loading booking limit…
+        </p>
+      ) : loadError ? (
+        <div>
+          <ErrorBanner message={loadError} />
+          <button
+            type="button"
+            onClick={() => {
+              setLoadError('');
+              setSettingsLoading(true);
+              setLoadAttempt((attempt) => attempt + 1);
+            }}
+            className="mt-3 rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Try again
+          </button>
+        </div>
+      ) : (
+        <form onSubmit={handleSave} className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <label className="block">
+            <span className="sr-only">Max Bookings / Day</span>
+            <input
+              type="number"
+              min={MIN_SELF_SERVICE_BOOKINGS_PER_DAY}
+              max={MAX_SELF_SERVICE_BOOKINGS_PER_DAY}
+              step="1"
+              required
+              value={maxBookingsPerDay}
+              onChange={(event) => setMaxBookingsPerDay(event.target.value)}
+              disabled={saving}
+              aria-label="Max Bookings / Day"
+              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-400 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500 disabled:opacity-70 sm:max-w-xs"
+            />
+          </label>
+          <button
+            type="submit"
+            disabled={saving || invalidLimit}
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 disabled:cursor-wait disabled:opacity-60"
+          >
+            {saving ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+            {saving ? 'Saving…' : 'Save booking limit'}
+          </button>
+        </form>
+      )}
     </section>
   );
 }

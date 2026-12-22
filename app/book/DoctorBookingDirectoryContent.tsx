@@ -35,7 +35,8 @@ import { getBrowserLocation, type BrowserLocation } from '@/lib/browser-geolocat
 import {
   DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE,
   MAX_SELF_SERVICE_BOOKINGS_PER_DAY,
-  SELF_SERVICE_DAILY_LIMIT_MESSAGE,
+  MIN_SELF_SERVICE_BOOKINGS_PER_DAY,
+  getSelfServiceDailyLimitMessage,
 } from '@/lib/opd-booking-limits';
 import { 
   Search, 
@@ -71,6 +72,28 @@ import {
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+interface DailyBookingQuotaStatus {
+  max_bookings_per_day: number;
+  remaining_bookings: number;
+  limit_reached: boolean;
+  error?: string;
+}
+
+function isDailyBookingQuotaStatus(value: unknown): value is DailyBookingQuotaStatus {
+  if (!isObjectRecord(value)) return false;
+  return typeof value.max_bookings_per_day === 'number'
+    && Number.isInteger(value.max_bookings_per_day)
+    && value.max_bookings_per_day >= MIN_SELF_SERVICE_BOOKINGS_PER_DAY
+    && value.max_bookings_per_day <= MAX_SELF_SERVICE_BOOKINGS_PER_DAY
+    && typeof value.remaining_bookings === 'number'
+    && Number.isInteger(value.remaining_bookings)
+    && value.remaining_bookings >= 0
+    && value.remaining_bookings <= value.max_bookings_per_day
+    && typeof value.limit_reached === 'boolean'
+    && value.limit_reached === (value.remaining_bookings === 0)
+    && (value.error === undefined || typeof value.error === 'string');
 }
 
 const PATIENT_GENDER_OPTIONS = ['female', 'male', 'other', 'prefer-not-to-say'] as const;
@@ -664,6 +687,10 @@ function DoctorBookingDirectoryContent() {
 
   // Patient authentication
   const [currentUser, setCurrentUser] = useState<SupabaseUser | null>(null);
+  const [maxSelfServiceBookingsPerDay, setMaxSelfServiceBookingsPerDay] = useState<number | null>(null);
+  const [remainingSelfServiceBookingsPerDay, setRemainingSelfServiceBookingsPerDay] = useState<number | null>(null);
+  const [dailyBookingStatusLoading, setDailyBookingStatusLoading] = useState(false);
+  const [dailyBookingStatusError, setDailyBookingStatusError] = useState(false);
   const isBookingView = Boolean(selectedDoctor && currentUser);
   const [authReady, setAuthReady] = useState(false);
   const [patientAccountProfile, setPatientAccountProfile] = useState<PatientAccountProfile | null>(null);
@@ -809,6 +836,109 @@ function DoctorBookingDirectoryContent() {
     };
   }, []);
 
+  const fetchMaxSelfServiceBookingsPerDay = useCallback(async () => {
+    const response = await fetch('/api/platform/booking-settings', { cache: 'no-store' });
+    const result: unknown = await response.json();
+    if (!response.ok) {
+      const message = isObjectRecord(result) && typeof result.error === 'string'
+        ? result.error
+        : 'Unable to load the daily booking limit.';
+      throw new Error(message);
+    }
+    if (
+      !isObjectRecord(result)
+      || typeof result.max_bookings_per_day !== 'number'
+      || !Number.isInteger(result.max_bookings_per_day)
+      || result.max_bookings_per_day < MIN_SELF_SERVICE_BOOKINGS_PER_DAY
+      || result.max_bookings_per_day > MAX_SELF_SERVICE_BOOKINGS_PER_DAY
+    ) {
+      throw new Error('The daily booking limit response was invalid.');
+    }
+    return result.max_bookings_per_day;
+  }, []);
+
+  const fetchDailyBookingQuotaStatus = useCallback(async (
+    accessToken: string,
+    phoneNumber: string,
+    bookingDate: string
+  ) => {
+    const response = await fetch('/api/patient/bookings/daily-limit', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ phone_number: phoneNumber, booking_date: bookingDate }),
+    });
+    const result: unknown = await response.json();
+    if (!isDailyBookingQuotaStatus(result)) {
+      throw new Error('The daily booking limit response was invalid.');
+    }
+    if (!response.ok && !(response.status === 409 && result.limit_reached)) {
+      throw new Error(result.error || 'Unable to verify your daily online booking limit.');
+    }
+    return result;
+  }, []);
+
+  useEffect(() => {
+    let isCurrentRequest = true;
+    fetchMaxSelfServiceBookingsPerDay()
+      .then((limit) => {
+        if (isCurrentRequest) setMaxSelfServiceBookingsPerDay(limit);
+      })
+      .catch((error: unknown) => {
+        console.error('Daily booking limit lookup failed:', error);
+        if (isCurrentRequest) setMaxSelfServiceBookingsPerDay(null);
+      });
+
+    return () => {
+      isCurrentRequest = false;
+    };
+  }, [fetchMaxSelfServiceBookingsPerDay]);
+
+  useEffect(() => {
+    let isCurrentRequest = true;
+    const cleanPhone = sanitizeMobileNumberInput(phone);
+    if (!isBookingView || !currentUser || !selectedDoctor || !isValidIndianMobileNumber(cleanPhone)) {
+      return () => { isCurrentRequest = false; };
+    }
+
+    const timeout = window.setTimeout(() => {
+      setDailyBookingStatusLoading(true);
+      void (async () => {
+        try {
+          const { data: { session }, error } = await patientSupabase.auth.getSession();
+          if (error) throw error;
+          if (!session || session.user.id !== currentUser.id) {
+            throw new Error('Your sign-in session has expired. Please sign in again.');
+          }
+
+          const status = await fetchDailyBookingQuotaStatus(
+            session.access_token,
+            cleanPhone,
+            bookingDate
+          );
+          if (!isCurrentRequest) return;
+          setMaxSelfServiceBookingsPerDay(status.max_bookings_per_day);
+          setRemainingSelfServiceBookingsPerDay(status.remaining_bookings);
+        } catch (error) {
+          console.error('Daily booking allowance lookup failed:', error);
+          if (isCurrentRequest) {
+            setRemainingSelfServiceBookingsPerDay(null);
+            setDailyBookingStatusError(true);
+          }
+        } finally {
+          if (isCurrentRequest) setDailyBookingStatusLoading(false);
+        }
+      })();
+    }, 250);
+
+    return () => {
+      isCurrentRequest = false;
+      window.clearTimeout(timeout);
+    };
+  }, [bookingDate, currentUser, fetchDailyBookingQuotaStatus, isBookingView, phone, selectedDoctor]);
+
   const refreshReferralSystemSetting = useCallback(async () => {
     try {
       const settings = await fetchReferralSystemSetting();
@@ -821,7 +951,7 @@ function DoctorBookingDirectoryContent() {
       setGlobalFreeModeEnabled(null);
       throw error;
     }
-  }, [fetchReferralSystemSetting]);
+  }, [fetchReferralSystemSetting, setPatientReferralCode]);
 
   const applyAuthenticatedUser = useCallback((user: SupabaseUser | null) => {
     const userId = user?.id ?? null;
@@ -833,6 +963,9 @@ function DoctorBookingDirectoryContent() {
       setPatientAccountProfileLoading(Boolean(user));
       setPatientAccountProfileError('');
       setReferralCopyMessage('');
+      setRemainingSelfServiceBookingsPerDay(null);
+      setDailyBookingStatusLoading(false);
+      setDailyBookingStatusError(false);
       trackerRequestRef.current += 1;
       setConfirmedTicket(null);
       setIsSharedTicketViewer(false);
@@ -874,7 +1007,14 @@ function DoctorBookingDirectoryContent() {
       setCallAlertPreference({ userId: user.id, enabled: false });
     }
     setShowAuthModal(false);
-  }, [setShowPatientSettingsModal, setShowAuthModal, setShowCancelBookingModal]);
+  }, [
+    setShowPatientSettingsModal,
+    setShowAuthModal,
+    setShowCancelBookingModal,
+    setRemainingSelfServiceBookingsPerDay,
+    setDailyBookingStatusLoading,
+    setDailyBookingStatusError,
+  ]);
 
   const fetchPatientAccountProfile = useCallback(async (userId: string) => {
     const { data, error } = await patientSupabase
@@ -2635,26 +2775,27 @@ function DoctorBookingDirectoryContent() {
         throw new Error(DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE);
       }
 
-      const { count: dailyBookingCount, error: dailyBookingCountError } = await patientSupabase
-        .from('tickets')
-        .select('id', { count: 'exact', head: true })
-        .eq('booking_date', bookingDate)
-        .or(`patient_user_id.eq.${currentUser.id},phone_number.eq.${cleanPhone}`)
-        .in('booking_source', ['patient_online', 'clinic_qr_walkin']);
-
-      if (dailyBookingCountError) throw dailyBookingCountError;
-      if (dailyBookingCount === null) {
-        throw new Error('Unable to verify your daily online booking limit. Please try again.');
-      }
-      if (dailyBookingCount >= MAX_SELF_SERVICE_BOOKINGS_PER_DAY) {
-        throw new Error(SELF_SERVICE_DAILY_LIMIT_MESSAGE);
-      }
-
-      let ticketData: VerifiedBookingTicket;
       const { data: { session }, error: sessionError } = await patientSupabase.auth.getSession();
       if (sessionError) throw sessionError;
       if (!session) throw new Error('Your sign-in session has expired. Please sign in again.');
 
+      const dailyLimitStatus = await fetchDailyBookingQuotaStatus(
+        session.access_token,
+        cleanPhone,
+        bookingDate
+      );
+      setMaxSelfServiceBookingsPerDay(dailyLimitStatus.max_bookings_per_day);
+      setRemainingSelfServiceBookingsPerDay(dailyLimitStatus.remaining_bookings);
+      setDailyBookingStatusError(false);
+      setDailyBookingStatusLoading(false);
+      if (dailyLimitStatus.limit_reached) {
+        throw new Error(
+          dailyLimitStatus.error
+          || getSelfServiceDailyLimitMessage(dailyLimitStatus.max_bookings_per_day)
+        );
+      }
+
+      let ticketData: VerifiedBookingTicket;
       const bookingResponse = await fetch('/api/payments/razorpay/order', {
         method: 'POST',
         headers: {
@@ -2766,6 +2907,9 @@ function DoctorBookingDirectoryContent() {
         doctor_id: selectedDoctor.id,
         slot_id: selectedSlot.id,
       });
+      setRemainingSelfServiceBookingsPerDay((remaining) =>
+        remaining === null ? null : Math.max(0, remaining - 1)
+      );
       setActiveTab('TRACKER');
       setIsSharedTicketViewer(false);
       setSharedTrackingCredential(null);
@@ -4700,6 +4844,9 @@ function DoctorBookingDirectoryContent() {
                       setPhone(profileDetails.phone);
                       setPatientAge(profileDetails.age);
                       setPatientGender(profileDetails.gender);
+                      setRemainingSelfServiceBookingsPerDay(null);
+                      setDailyBookingStatusError(false);
+                      setDailyBookingStatusLoading(isValidIndianMobileNumber(profileDetails.phone));
                       bookingProfileSourceDoctorRef.current = detailsDoctor.id;
                     }
                     setSelectedDoctor(detailsDoctor);
@@ -5004,7 +5151,13 @@ function DoctorBookingDirectoryContent() {
                     maxLength={10}
                     value={phone}
                     inputMode="numeric"
-                    onChange={(e) => setPhone(sanitizeMobileNumberInput(e.target.value))}
+                    onChange={(e) => {
+                      const nextPhone = sanitizeMobileNumberInput(e.target.value);
+                      setPhone(nextPhone);
+                      setRemainingSelfServiceBookingsPerDay(null);
+                      setDailyBookingStatusError(false);
+                      setDailyBookingStatusLoading(isValidIndianMobileNumber(nextPhone));
+                    }}
                     placeholder="e.g. 9876543210"
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-10 pr-4 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                   />
@@ -5014,7 +5167,15 @@ function DoctorBookingDirectoryContent() {
                 </span>
               </div>
               <p className="pt-1 text-center text-[11px] text-slate-500">
-                Max 2 online bookings per day per mobile number.
+                {maxSelfServiceBookingsPerDay === null
+                  ? 'Loading your daily token allowance...'
+                  : remainingSelfServiceBookingsPerDay !== null
+                    ? `Maximum ${maxSelfServiceBookingsPerDay} tokens per mobile number per day; ${remainingSelfServiceBookingsPerDay} token${remainingSelfServiceBookingsPerDay === 1 ? '' : 's'} remaining today.`
+                    : dailyBookingStatusLoading
+                      ? `Maximum ${maxSelfServiceBookingsPerDay} tokens per mobile number per day; checking remaining tokens...`
+                      : dailyBookingStatusError
+                        ? `Maximum ${maxSelfServiceBookingsPerDay} tokens per mobile number per day; unable to check remaining tokens right now.`
+                        : `Maximum ${maxSelfServiceBookingsPerDay} tokens per mobile number per day; enter a valid mobile number to check how many remain.`}
               </p>
             </div>
 
@@ -5570,6 +5731,9 @@ function DoctorBookingDirectoryContent() {
                   onVerified={(updatedPhone, user) => {
                     applyAuthenticatedUser(user);
                     setPhone(updatedPhone);
+                    setRemainingSelfServiceBookingsPerDay(null);
+                    setDailyBookingStatusError(false);
+                    setDailyBookingStatusLoading(isValidIndianMobileNumber(updatedPhone));
                   }}
                 />
 
@@ -5682,7 +5846,11 @@ function DoctorBookingDirectoryContent() {
                 <p className="mt-2 text-xs leading-5 text-slate-500">
                   {cancelBookingSucceeded
                     ? 'Your consultation token has been cancelled successfully.'
-                    : 'Are you sure? Cancelled bookings still count toward your limit of 2 online bookings per day (and convenience fees are non-refundable).'}
+                    : `Are you sure? Cancelled bookings still count toward ${
+                      maxSelfServiceBookingsPerDay === null
+                        ? 'the daily online booking limit'
+                        : `your limit of ${maxSelfServiceBookingsPerDay} online bookings per day`
+                    } (and convenience fees are non-refundable).`}
                 </p>
               </div>
             </div>
