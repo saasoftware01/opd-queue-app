@@ -33,10 +33,8 @@ import {
 import { getClinicDateString, getClinicDateTimeParts } from '@/lib/clinic-day';
 import { getBrowserLocation, type BrowserLocation } from '@/lib/browser-geolocation';
 import {
-  DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE,
   MAX_SELF_SERVICE_BOOKINGS_PER_DAY,
   MIN_SELF_SERVICE_BOOKINGS_PER_DAY,
-  getSelfServiceDailyLimitMessage,
 } from '@/lib/opd-booking-limits';
 import { 
   Search, 
@@ -254,6 +252,19 @@ interface DoctorDirectoryItem {
   broadcast_message?: string | null;
   rating: number;
   is_listed: boolean;
+}
+
+function isBookingSlotUnavailable(
+  doctor: DoctorDirectoryItem,
+  slot: DoctorSlot,
+  bookingDate: string,
+  currentTime: Date
+) {
+  const clinicClosed = doctor.opd_holiday_dates.includes(bookingDate)
+    || doctor.weekly_off_days.includes(getWeekdayForClinicDate(bookingDate));
+  return clinicClosed
+    || isDoctorSlotPastEnd(slot, bookingDate, currentTime)
+    || doctor.opd_status === 'PAUSED';
 }
 
 interface ConfirmedTicket {
@@ -673,17 +684,44 @@ function DoctorBookingDirectoryContent() {
     selectedBookingSlot
     && isDoctorSlotPastEnd(selectedBookingSlot, bookingDate, currentTime)
   );
+  const noAvailableBookingSlots = Boolean(
+    selectedDoctor
+    && selectedDoctor.slots.length > 0
+    && selectedDoctor.slots.every((slot) =>
+      isBookingSlotUnavailable(selectedDoctor, slot, bookingDate, currentTime)
+    )
+  );
   const isSelectedBookingSlotUnavailable = !selectedBookingSlot
-    || isSelectedBookingSlotPastEnd
-    || Boolean(selectedDoctor && (
-      selectedDoctor.opd_status === 'PAUSED'
-      || selectedDoctor.opd_holiday_dates.includes(bookingDate)
-      || selectedDoctor.weekly_off_days.includes(getWeekdayForClinicDate(bookingDate))
+    || Boolean(selectedDoctor && isBookingSlotUnavailable(
+      selectedDoctor,
+      selectedBookingSlot,
+      bookingDate,
+      currentTime
     ));
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [qrLocationStatus, setQrLocationStatus] = useState<'idle' | 'checking' | 'verified' | 'unavailable'>('idle');
   const [qrLocationRetryCount, setQrLocationRetryCount] = useState(0);
+  const qrLocationRef = useRef<{ location: BrowserLocation; fetchedAt: number } | null>(null);
+  const qrLocationRequestRef = useRef<Promise<BrowserLocation> | null>(null);
+  const getQrLocation = useCallback(() => {
+    const cached = qrLocationRef.current;
+    if (cached && Date.now() - cached.fetchedAt < 30_000) {
+      return Promise.resolve(cached.location);
+    }
+    if (qrLocationRequestRef.current) return qrLocationRequestRef.current;
+
+    const request = getBrowserLocation()
+      .then((location) => {
+        qrLocationRef.current = { location, fetchedAt: Date.now() };
+        return location;
+      })
+      .finally(() => {
+        qrLocationRequestRef.current = null;
+      });
+    qrLocationRequestRef.current = request;
+    return request;
+  }, []);
 
   // Patient authentication
   const [currentUser, setCurrentUser] = useState<SupabaseUser | null>(null);
@@ -1322,7 +1360,7 @@ function DoctorBookingDirectoryContent() {
     ) return;
 
     let isCurrentRequest = true;
-    void getBrowserLocation()
+    void getQrLocation()
       .then(() => {
         if (isCurrentRequest) setQrLocationStatus('verified');
       })
@@ -1333,7 +1371,7 @@ function DoctorBookingDirectoryContent() {
     return () => {
       isCurrentRequest = false;
     };
-  }, [authReady, currentUserId, isClinicQrBooking, qrLocationRetryCount, selectedDoctor?.id]);
+  }, [authReady, currentUserId, getQrLocation, isClinicQrBooking, qrLocationRetryCount, selectedDoctor?.id]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -2224,12 +2262,19 @@ function DoctorBookingDirectoryContent() {
         const deptsData: DepartmentDirectoryRecord[] = deptsRes.status === 'fulfilled' && deptsRes.value.data ? deptsRes.value.data : [];
         if (slotsRes.status === 'rejected') throw slotsRes.reason;
         if (slotsRes.value.error) throw slotsRes.value.error;
-        if (metricsRes.status === 'rejected') throw metricsRes.reason;
-        if (metricsRes.value.error) throw metricsRes.value.error;
+        if (metricsRes.status === 'rejected') {
+          if (isMounted) setQueueRefreshFailed(true);
+          throw metricsRes.reason;
+        }
+        if (metricsRes.value.error) {
+          if (isMounted) setQueueRefreshFailed(true);
+          throw metricsRes.value.error;
+        }
         const slotsData: DoctorSlot[] = slotsRes.value.data || [];
         const publicMetrics = (metricsRes.value.data || []) as PublicDoctorMetric[];
 
         if (!isMounted) return;
+        setQueueRefreshFailed(false);
 
         if (docData.length === 0) {
           setDoctors([]);
@@ -2407,7 +2452,6 @@ function DoctorBookingDirectoryContent() {
       }
     };
 
-    void refreshQueueMetrics();
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const metricsPoll = window.setInterval(() => {
@@ -2735,7 +2779,7 @@ function DoctorBookingDirectoryContent() {
       if (isClinicQrBooking) {
         setQrLocationStatus('checking');
         try {
-          qrLocation = await getBrowserLocation();
+          qrLocation = await getQrLocation();
           setQrLocationStatus('verified');
         } catch {
           resolvedBookingSource = 'patient_online';
@@ -2743,57 +2787,9 @@ function DoctorBookingDirectoryContent() {
         }
       }
 
-      const { data: currentSchedule, error: scheduleError } = await patientSupabase
-        .from('doctors')
-        .select('weekly_off_days, opd_holiday_dates')
-        .eq('id', selectedDoctor.id)
-        .single();
-
-      if (scheduleError) throw scheduleError;
-
-      const closureReason = getDoctorClosureReason({
-        weekly_off_days: currentSchedule.weekly_off_days || [],
-        opd_holiday_dates: currentSchedule.opd_holiday_dates || [],
-      });
-      if (closureReason) {
-        throw new Error(`Bookings are unavailable for this doctor today (${closureReason}).`);
-      }
-
-      const { data: existingTicket, error: existingTicketError } = await patientSupabase
-        .from('tickets')
-        .select('id')
-        .eq('doctor_id', selectedDoctor.id)
-        .eq('slot_id', selectedSlot.id)
-        .eq('booking_date', bookingDate)
-        .or(`patient_user_id.eq.${currentUser.id},phone_number.eq.${cleanPhone}`)
-        .in('status', ['waiting', 'in-consultation'])
-        .limit(1)
-        .maybeSingle();
-
-      if (existingTicketError) throw existingTicketError;
-      if (existingTicket) {
-        throw new Error(DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE);
-      }
-
       const { data: { session }, error: sessionError } = await patientSupabase.auth.getSession();
       if (sessionError) throw sessionError;
       if (!session) throw new Error('Your sign-in session has expired. Please sign in again.');
-
-      const dailyLimitStatus = await fetchDailyBookingQuotaStatus(
-        session.access_token,
-        cleanPhone,
-        bookingDate
-      );
-      setMaxSelfServiceBookingsPerDay(dailyLimitStatus.max_bookings_per_day);
-      setRemainingSelfServiceBookingsPerDay(dailyLimitStatus.remaining_bookings);
-      setDailyBookingStatusError(false);
-      setDailyBookingStatusLoading(false);
-      if (dailyLimitStatus.limit_reached) {
-        throw new Error(
-          dailyLimitStatus.error
-          || getSelfServiceDailyLimitMessage(dailyLimitStatus.max_bookings_per_day)
-        );
-      }
 
       let ticketData: VerifiedBookingTicket;
       const bookingResponse = await fetch('/api/payments/razorpay/order', {
@@ -3854,23 +3850,23 @@ function DoctorBookingDirectoryContent() {
                   ? 'You Are Next in Line!'
                   : 'Token Confirmed & Queued'}
               </h2>
-              <p className="text-xs text-white/80 mt-0.5">
-                {confirmedTicket.status === 'cancelled'
-                  ? 'This token has been cancelled and is no longer active.'
-                  : confirmedTicket.status === 'expired'
-                  ? 'This token was not served on its booking day. Please book a new token if you still need a consultation.'
-                  : confirmedTicket.status === 'skipped'
-                  ? 'Please visit the reception counter to reactivate your token.'
-                  : confirmedTicket.status === 'completed'
-                  ? 'Thank you for visiting! Wishing you a speedy recovery.'
-                  : confirmedTicket.status === 'in-consultation'
-                  ? `Proceed inside ${confirmedTicket.room_number}`
-                  : confirmedTicketWaitingBeforeShift
-                  ? `The ${confirmedTicketShiftLabel.toLowerCase() || 'scheduled shift'} has not started yet.`
-                  : confirmedTicketWaitingAfterShift
-                  ? 'The scheduled shift has ended.'
-                  : 'Live updates active · Keep this screen open'}
-              </p>
+              {confirmedTicket.status !== 'cancelled' && (
+                <p className="text-xs text-white/80 mt-0.5">
+                  {confirmedTicket.status === 'expired'
+                    ? 'This token was not served on its booking day. Please book a new token if you still need a consultation.'
+                    : confirmedTicket.status === 'skipped'
+                    ? 'Please visit the reception counter to reactivate your token.'
+                    : confirmedTicket.status === 'completed'
+                    ? 'Thank you for visiting! Wishing you a speedy recovery.'
+                    : confirmedTicket.status === 'in-consultation'
+                    ? `Proceed inside ${confirmedTicket.room_number}`
+                    : confirmedTicketWaitingBeforeShift
+                    ? `The ${confirmedTicketShiftLabel.toLowerCase() || 'scheduled shift'} has not started yet.`
+                    : confirmedTicketWaitingAfterShift
+                    ? 'The scheduled shift has ended.'
+                    : 'Live updates active · Keep this screen open'}
+                </p>
+              )}
               {isSharedTicketViewer && (
                 <p className="mt-3 rounded-xl bg-white/15 px-3 py-2 text-xs font-semibold text-white">
                   Read-only shared view. Signing in opens only your account; it won&apos;t unlock this ticket.
@@ -3918,52 +3914,7 @@ function DoctorBookingDirectoryContent() {
               </div>
 
               {/* LIVE QUEUE OR COMPLETED SUMMARY */}
-              {confirmedTicket.status === 'cancelled' ? (
-                <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-center">
-                  <div className="text-xs font-bold uppercase tracking-wide text-rose-800">
-                    Booking Cancelled
-                  </div>
-                  <p className="mt-2 text-xs leading-relaxed text-rose-700">
-                    This consultation token is no longer active.
-                  </p>
-                </div>
-              ) : confirmedTicket.status === 'expired' ? (
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-center">
-                  <div className="text-xs font-bold uppercase tracking-wide text-slate-700">
-                    Token Not Served
-                  </div>
-                  <p className="mt-2 text-xs leading-relaxed text-slate-600">
-                    Tokens are valid only for the day they are issued. Please book a new token for another visit.
-                  </p>
-                </div>
-              ) : confirmedTicket.status === 'skipped' ? (
-                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-center space-y-2">
-                  <div className="text-xs font-bold text-amber-800 uppercase tracking-wide">
-                    Token Not Active
-                  </div>
-                  <p className="text-xs text-amber-700 leading-relaxed">
-                    Your token was skipped. Please ask the receptionist to reactivate it before continuing.
-                  </p>
-                </div>
-              ) : confirmedTicket.status === 'completed' && isSharedTicketViewer ? (
-                <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-center">
-                  <div className="text-xs font-bold uppercase tracking-wide text-emerald-800">
-                    Visit Complete
-                  </div>
-                  <p className="mt-2 text-xs leading-relaxed text-emerald-700">
-                    This consultation has been completed.
-                  </p>
-                </div>
-              ) : confirmedTicket.status === 'completed' ? (
-                <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-center">
-                  <div className="text-xs font-bold uppercase tracking-wide text-emerald-800">
-                    Visit Complete
-                  </div>
-                  <p className="mt-2 text-xs leading-relaxed text-emerald-700">
-                    Please collect your prescription and medical receipts from the reception counter or pharmacy desk.
-                  </p>
-                </div>
-              ) : (
+              {['cancelled', 'expired', 'skipped', 'completed'].includes(confirmedTicket.status) ? null : (
                 <div className="grid grid-cols-2 gap-3 p-4 rounded-2xl bg-blue-50/60 border border-blue-100">
                   <div className="text-center border-r border-blue-200/60 pr-2">
                     <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
@@ -4103,6 +4054,8 @@ function DoctorBookingDirectoryContent() {
                   onClick={() => window.print()}
                   className={`w-full px-2 py-3 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold transition-colors cursor-pointer flex items-center justify-center gap-2 ${
                     isSharedTicketViewer && confirmedTicket.status === 'waiting'
+                      ? 'col-span-2 justify-self-center'
+                      : confirmedTicket.status === 'waiting'
                       ? 'col-span-2'
                       : ''
                   }`}
@@ -4999,6 +4952,7 @@ function DoctorBookingDirectoryContent() {
                     type="button"
                     disabled={submitting}
                     onClick={() => {
+                      qrLocationRef.current = null;
                       setQrLocationStatus('checking');
                       setQrLocationRetryCount((count) => count + 1);
                     }}
@@ -5042,12 +4996,12 @@ function DoctorBookingDirectoryContent() {
                   >
                     <option value="" disabled>Select a slot</option>
                     {selectedDoctor.slots.map((slot) => {
-                      const dateWeekday = getWeekdayForClinicDate(bookingDate);
-                      const clinicClosed = selectedDoctor.opd_holiday_dates.includes(bookingDate)
-                        || selectedDoctor.weekly_off_days.includes(dateWeekday);
-                      const unavailable = clinicClosed
-                        || isDoctorSlotPastEnd(slot, bookingDate, currentTime)
-                        || selectedDoctor.opd_status === 'PAUSED';
+                      const unavailable = isBookingSlotUnavailable(
+                        selectedDoctor,
+                        slot,
+                        bookingDate,
+                        currentTime
+                      );
                       return (
                         <option key={slot.id} value={slot.id} disabled={unavailable}>
                           {slot.slot_name} ({formatDoctorSlotTiming(slot)})
@@ -5061,6 +5015,11 @@ function DoctorBookingDirectoryContent() {
               {selectedDoctor.slots.length === 0 && (
                 <p className="text-xs font-semibold text-amber-700">
                   No OPD slots are configured for this doctor yet.
+                </p>
+              )}
+              {noAvailableBookingSlots && (
+                <p role="status" className="text-xs font-semibold text-amber-700">
+                  No OPD slots are available for booking today.
                 </p>
               )}
               {isSelectedBookingSlotPastEnd && (

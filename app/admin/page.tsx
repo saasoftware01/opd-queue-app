@@ -139,6 +139,7 @@ export default function AdminPage() {
   const [patients, setPatients] = useState<AdminPatient[]>([]);
   const [audit, setAudit] = useState<AdminAuditRecord[]>([]);
   const [clinicFilter, setClinicFilter] = useState('');
+  const [patientFilter, setPatientFilter] = useState('');
   const [pendingUpdate, setPendingUpdate] = useState('');
   const [accountToDelete, setAccountToDelete] = useState<AccountToDelete | null>(null);
   const [deletingAccount, setDeletingAccount] = useState(false);
@@ -228,8 +229,18 @@ export default function AdminPage() {
     return clinics.filter((clinic) =>
       [clinic.name, clinic.city || '', clinic.address || '', clinic.type || '']
         .some((value) => value.toLocaleLowerCase('en-IN').includes(query))
+      || clinic.doctors.some((doctor) => doctor.name.toLocaleLowerCase('en-IN').includes(query))
     );
   }, [clinics, clinicFilter]);
+
+  const visiblePatients = useMemo(() => {
+    const query = patientFilter.trim().toLocaleLowerCase('en-IN');
+    if (!query) return patients;
+    return patients.filter((patient) =>
+      [patient.full_name || '', patient.phone || '', patient.email || '']
+        .some((value) => value.toLocaleLowerCase('en-IN').includes(query))
+    );
+  }, [patients, patientFilter]);
 
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -572,7 +583,7 @@ export default function AdminPage() {
                     type="search"
                     value={clinicFilter}
                     onChange={(event) => setClinicFilter(event.target.value)}
-                    placeholder="Search clinics or cities"
+                    placeholder="Search clinics, cities, or doctors"
                     className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-400"
                   />
                 </label>
@@ -664,17 +675,29 @@ export default function AdminPage() {
 
           {activeView === 'patients' && (
             <div className="space-y-5">
-              <div>
-                <p className="text-sm font-semibold text-blue-700">Account management</p>
-                <h2 className="mt-1 text-2xl font-bold tracking-tight">Patient accounts</h2>
-                <p className="mt-1 text-sm text-slate-500">Manage registered patient accounts and their associated records.</p>
+              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+                <div>
+                  <p className="text-sm font-semibold text-blue-700">Account management</p>
+                  <h2 className="mt-1 text-2xl font-bold tracking-tight">Patient accounts</h2>
+                  <p className="mt-1 text-sm text-slate-500">Manage registered patient accounts and their associated records.</p>
+                </div>
+                <label className="relative block w-full sm:max-w-xs">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="search"
+                    value={patientFilter}
+                    onChange={(event) => setPatientFilter(event.target.value)}
+                    placeholder="Search patients by name, phone, or email"
+                    className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-400"
+                  />
+                </label>
               </div>
-              {patients.length === 0 ? (
-                <EmptyState message="No patient accounts found." />
+              {visiblePatients.length === 0 ? (
+                <EmptyState message={patients.length ? 'No patients match your search.' : 'No patient accounts found.'} />
               ) : (
                 <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                   <ul className="divide-y divide-slate-100">
-                    {patients.map((patient) => (
+                    {visiblePatients.map((patient) => (
                       <li key={patient.id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
                         <div className="min-w-0">
                           <p className="font-semibold text-slate-900">{patient.full_name || 'Unnamed patient'}</p>
