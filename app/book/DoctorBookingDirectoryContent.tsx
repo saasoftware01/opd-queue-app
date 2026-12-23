@@ -3850,23 +3850,25 @@ function DoctorBookingDirectoryContent() {
                   ? 'You Are Next in Line!'
                   : 'Token Confirmed & Queued'}
               </h2>
-              {confirmedTicket.status !== 'cancelled' && (
-                <p className="text-xs text-white/80 mt-0.5">
-                  {confirmedTicket.status === 'expired'
-                    ? 'This token was not served on its booking day. Please book a new token if you still need a consultation.'
-                    : confirmedTicket.status === 'skipped'
-                    ? 'Please visit the reception counter to reactivate your token.'
-                    : confirmedTicket.status === 'completed'
-                    ? 'Thank you for visiting! Wishing you a speedy recovery.'
-                    : confirmedTicket.status === 'in-consultation'
-                    ? `Proceed inside ${confirmedTicket.room_number}`
-                    : confirmedTicketWaitingBeforeShift
-                    ? `The ${confirmedTicketShiftLabel.toLowerCase() || 'scheduled shift'} has not started yet.`
-                    : confirmedTicketWaitingAfterShift
-                    ? 'The scheduled shift has ended.'
-                    : 'Live updates active · Keep this screen open'}
-                </p>
-              )}
+              <p className="text-xs text-white/80 mt-0.5">
+                {confirmedTicket.status === 'cancelled'
+                  ? 'This token has been cancelled and is no longer active.'
+                  : confirmedTicket.status === 'expired'
+                  ? 'This token was not served on its booking day. Please book a new token if you still need a consultation.'
+                  : confirmedTicket.status === 'skipped'
+                  ? 'Please visit the reception counter to reactivate your token.'
+                  : confirmedTicket.status === 'completed'
+                  ? 'Thank you for visiting! Wishing you a speedy recovery.'
+                  : confirmedTicket.status === 'in-consultation'
+                  ? `You are now in consultation. Please proceed to ${formatRoomLabel(confirmedTicket.room_number)}.`
+                  : confirmedTicketWaitingBeforeShift
+                  ? `The ${confirmedTicketShiftLabel.toLowerCase() || 'scheduled shift'} has not started yet.`
+                  : confirmedTicketWaitingAfterShift
+                  ? 'The scheduled shift has ended.'
+                  : confirmedTicketIsNextInLine
+                  ? 'You are next in line. Please be ready to enter when called.'
+                  : 'Your token is queued. Live updates are active; keep this screen open.'}
+              </p>
               {isSharedTicketViewer && (
                 <p className="mt-3 rounded-xl bg-white/15 px-3 py-2 text-xs font-semibold text-white">
                   Read-only shared view. Signing in opens only your account; it won&apos;t unlock this ticket.
@@ -3957,7 +3959,7 @@ function DoctorBookingDirectoryContent() {
                 onClick={() => setExpandedConfirmedTicketId((currentId) =>
                   currentId === confirmedTicket.id ? null : confirmedTicket.id
                 )}
-                className="flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
+                className="flex min-h-8 w-full items-center justify-center gap-1.5 py-1 text-xs font-bold text-slate-600 transition hover:text-blue-700 focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 cursor-pointer"
               >
                 {expandedConfirmedTicketId === confirmedTicket.id ? 'Show less' : 'Show more details'}
                 <ChevronDown className={`h-4 w-4 transition-transform ${expandedConfirmedTicketId === confirmedTicket.id ? 'rotate-180' : ''}`} />
@@ -4049,40 +4051,39 @@ function DoctorBookingDirectoryContent() {
                       )}
                     </>
                   )}
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className={`w-full px-2 py-3 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold transition-colors cursor-pointer flex items-center justify-center gap-2 ${
-                    isSharedTicketViewer && confirmedTicket.status === 'waiting'
-                      ? 'col-span-2 justify-self-center'
-                      : confirmedTicket.status === 'waiting'
-                      ? 'col-span-2'
-                      : ''
-                  }`}
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>Print / Save Slip</span>
-                </button>
+                <div className={`flex w-full items-center gap-2.5 ${confirmedTicket.status === 'waiting' ? 'col-span-2' : ''}`}>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="flex h-11 min-w-0 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-slate-900 px-2 text-xs font-bold text-white transition-colors hover:bg-black cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4 shrink-0" />
+                    <span>Print / Save Slip</span>
+                  </button>
 
-                {confirmedTicket.status === 'waiting'
-                  && !isSharedTicketViewer
-                  && currentUser?.id === confirmedTicket.patient_user_id
-                  && (
-                    patientCancellationClosed ? (
-                      <p className="col-span-2 rounded-xl bg-amber-50 px-3 py-2 text-center text-[11px] font-semibold text-amber-800">
-                        Need to cancel? Please call clinic reception.
-                      </p>
-                    ) : (
+                  {confirmedTicket.status === 'waiting'
+                    && !isSharedTicketViewer
+                    && currentUser?.id === confirmedTicket.patient_user_id
+                    && !patientCancellationClosed && (
                       <button
                         type="button"
                         disabled={cancelLoading}
                         onClick={handleCancelBooking}
-                        className="w-full px-2 py-3 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-[10px] font-bold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                        className="flex h-11 min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-rose-200 px-2 text-[10px] font-bold text-rose-600 transition-colors hover:bg-rose-50 cursor-pointer disabled:opacity-50"
                       >
-                        <XCircle className="w-4 h-4" />
+                        <XCircle className="w-4 h-4 shrink-0" />
                         <span>{cancelLoading ? 'Cancelling Token...' : 'Cancel My Booking'}</span>
                       </button>
-                    )
+                    )}
+                </div>
+
+                {confirmedTicket.status === 'waiting'
+                  && !isSharedTicketViewer
+                  && currentUser?.id === confirmedTicket.patient_user_id
+                  && patientCancellationClosed && (
+                    <p className="col-span-2 rounded-xl bg-amber-50 px-3 py-2 text-center text-[11px] font-semibold text-amber-800">
+                      Need to cancel? Please call clinic reception.
+                    </p>
                   )}
 
                 {confirmedTicket.status === 'completed'
