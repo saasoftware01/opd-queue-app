@@ -6,6 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 import { patientSupabase } from '@/lib/supabase/patient-client';
 import IndianCityField from '@/app/components/IndianCityField';
+import PrintableTokenSlip, { type PrintableReceiptDetails } from '@/app/components/PrintableTokenSlip';
 import VerifiedPhoneEditor from '@/app/components/VerifiedPhoneEditor';
 import PasswordInput from '@/app/components/PasswordInput';
 import { getCanonicalIndianCity, matchesIndianCity } from '@/lib/indian-cities';
@@ -49,7 +50,9 @@ import {
   CheckCircle2, 
   XCircle, 
   AlertCircle, 
+  ArrowLeft,
   ArrowRight,
+  ChevronRight,
   LoaderCircle,
   Printer,
   Users,
@@ -394,15 +397,46 @@ function toSharedConfirmedTicket(snapshot: SharedTrackingSnapshot): ConfirmedTic
   };
 }
 
+interface HistoryDoctorSlotDetails {
+  slot_name: string;
+  start_time: string;
+  end_time: string;
+}
+
 interface PatientHistoryTicket {
   id: string;
   token_number: number;
   token_code: string;
   booking_date: string;
   patient_name: string;
+  phone_number: string | null;
   status: string;
   created_at: string;
   doctor_id: string | null;
+  booking_fee_paid: number | string | null;
+  booking_payment_id: string | null;
+  wallet_credit_used: boolean | null;
+  invoice_no: string | null;
+  cancellation_free_token_credited_at: string | null;
+  doctors: TrackedDoctorDetails | TrackedDoctorDetails[] | null;
+  doctor_slots: HistoryDoctorSlotDetails | HistoryDoctorSlotDetails[] | null;
+}
+
+interface PatientHistorySlipPreview {
+  ticket: PatientHistoryTicket;
+  status: 'loading' | 'ready' | 'error';
+  receipt: PrintableReceiptDetails | null;
+  message: string;
+  printedAt: string;
+}
+
+function BookingHistoryDetailRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="grid grid-cols-[minmax(5.5rem,0.8fr)_minmax(0,1.2fr)] gap-3 border-b border-slate-100 py-2.5 last:border-b-0">
+      <dt className="text-xs font-medium text-slate-500">{label}</dt>
+      <dd className="break-words text-right text-xs font-semibold text-slate-900">{value || '—'}</dd>
+    </div>
+  );
 }
 
 interface PatientAccountProfile {
@@ -437,6 +471,48 @@ interface VerifiedBookingTicket {
   created_at: string;
   doctor_id: string | null;
   booking_fee_paid: number | string | null;
+}
+
+type PaymentReceiptState =
+  | { ticketId: string; status: 'ready'; receipt: PrintableReceiptDetails }
+  | { ticketId: string; status: 'error'; message: string };
+
+function isPrintableReceiptDetails(value: unknown): value is PrintableReceiptDetails {
+  if (!isObjectRecord(value)) return false;
+  if (value.kind === 'free') return true;
+  return value.kind === 'paid'
+    && typeof value.invoice_no === 'string'
+    && value.invoice_no.length > 0
+    && typeof value.razorpay_payment_id === 'string'
+    && value.razorpay_payment_id.length > 0
+    && typeof value.amount_paid === 'number'
+    && Number.isFinite(value.amount_paid)
+    && value.amount_paid > 0
+    && typeof value.paid_at === 'string'
+    && !Number.isNaN(Date.parse(value.paid_at));
+}
+
+function hasOriginalPaymentEvidence(
+  ticket: Pick<PatientHistoryTicket, 'booking_fee_paid' | 'booking_payment_id' | 'invoice_no'>,
+  receipt?: PrintableReceiptDetails | null
+) {
+  return receipt?.kind === 'paid'
+    || Boolean(
+      ticket.invoice_no
+      || ticket.booking_payment_id
+      || Number(ticket.booking_fee_paid ?? 0) > 0
+    );
+}
+
+function printWithDocumentTitle(isPaidReceipt: boolean) {
+  const originalTitle = document.title;
+  document.title = isPaidReceipt
+    ? 'MediQueue — Payment Receipt'
+    : 'MediQueue — Token Slip';
+  window.addEventListener('afterprint', () => {
+    document.title = originalTitle;
+  }, { once: true });
+  window.setTimeout(() => window.print(), 0);
 }
 
 function isVerifiedBookingTicket(value: unknown): value is VerifiedBookingTicket {
@@ -776,7 +852,12 @@ function DoctorBookingDirectoryContent() {
   const [historyTickets, setHistoryTickets] = useState<PatientHistoryTicket[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
+  const [selectedHistoryTicket, setSelectedHistoryTicket] = useState<PatientHistoryTicket | null>(null);
+  const [historySlipPreview, setHistorySlipPreview] = useState<PatientHistorySlipPreview | null>(null);
+  const [showHistorySlipPreview, setShowHistorySlipPreview] = useState(false);
   const [confirmedTicket, setConfirmedTicket] = useState<ConfirmedTicket | null>(null);
+  const [paymentReceiptState, setPaymentReceiptState] = useState<PaymentReceiptState | null>(null);
+  const [printGeneratedAt, setPrintGeneratedAt] = useState('');
   const [isSharedTicketViewer, setIsSharedTicketViewer] = useState(false);
   const [sharedTrackingCredential, setSharedTrackingCredential] = useState<string | null>(null);
   const [copyTrackingLinkLoading, setCopyTrackingLinkLoading] = useState(false);
@@ -803,6 +884,78 @@ function DoctorBookingDirectoryContent() {
   const [ratingSaving, setRatingSaving] = useState(false);
   const [ratingMessage, setRatingMessage] = useState('');
   const [feedbackToast, setFeedbackToast] = useState('');
+  const receiptTicketId = confirmedTicket?.id ?? null;
+  const receiptTicketAmount = confirmedTicket?.booking_amount ?? 0;
+  const receiptTicketOwnerId = confirmedTicket?.patient_user_id ?? null;
+  const receiptCurrentUserId = currentUser?.id ?? null;
+
+  useEffect(() => {
+    if (
+      !receiptTicketId
+      || receiptTicketAmount <= 0
+      || isSharedTicketViewer
+    ) {
+      return;
+    }
+
+    const ticketId = receiptTicketId;
+    let isActive = true;
+
+    async function loadPaymentReceipt() {
+      try {
+        const { data: { session }, error: sessionError } = await patientSupabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        if (!session) throw new Error('Your session has expired. Sign in again to print the payment receipt.');
+        if (!receiptCurrentUserId || receiptCurrentUserId !== receiptTicketOwnerId) {
+          throw new Error('Sign in with the booking account to print the payment receipt.');
+        }
+
+        const response = await fetch(
+          `/api/patient/bookings/${encodeURIComponent(ticketId)}/receipt`,
+          {
+            headers: { authorization: `Bearer ${session.access_token}` },
+            cache: 'no-store',
+          }
+        );
+        const result: unknown = await response.json();
+        if (!response.ok) {
+          const message = isObjectRecord(result) && typeof result.error === 'string'
+            ? result.error
+            : 'Unable to load the payment receipt.';
+          throw new Error(message);
+        }
+        if (!isObjectRecord(result) || !isPrintableReceiptDetails(result.receipt)) {
+          throw new Error('The payment receipt response was invalid.');
+        }
+        if (isActive) {
+          setPaymentReceiptState({
+            ticketId,
+            status: 'ready',
+            receipt: result.receipt,
+          });
+        }
+      } catch (error) {
+        if (isActive) {
+          setPaymentReceiptState({
+            ticketId,
+            status: 'error',
+            message: error instanceof Error ? error.message : 'Unable to load the payment receipt.',
+          });
+        }
+      }
+    }
+
+    void loadPaymentReceipt();
+    return () => {
+      isActive = false;
+    };
+  }, [
+    receiptCurrentUserId,
+    isSharedTicketViewer,
+    receiptTicketAmount,
+    receiptTicketId,
+    receiptTicketOwnerId,
+  ]);
   const [feedbackDismissedTicketIds, setFeedbackDismissedTicketIds] = useState<Record<string, true>>({});
   const feedbackToastTimeoutRef = useRef<number | null>(null);
   const [callAlertPreference, setCallAlertPreference] = useState<{ userId: string; enabled: boolean } | null>(null);
@@ -1015,6 +1168,9 @@ function DoctorBookingDirectoryContent() {
       setHistoryError('');
       setHistoryLoading(false);
       setShowHistory(false);
+      setSelectedHistoryTicket(null);
+      setHistorySlipPreview(null);
+      setShowHistorySlipPreview(false);
       setActiveTab('DIRECTORY');
       setShowCancelBookingModal(false);
       setCancelBookingError('');
@@ -1917,6 +2073,9 @@ function DoctorBookingDirectoryContent() {
   const handleOpenHistory = async () => {
     setShowProfileMenu(false);
     setShowHistory(true);
+    setSelectedHistoryTicket(null);
+    setHistorySlipPreview(null);
+    setShowHistorySlipPreview(false);
     setHistoryLoading(true);
     setHistoryError('');
 
@@ -1927,39 +2086,44 @@ function DoctorBookingDirectoryContent() {
         return;
       }
 
-      const userPhone = currentUser.user_metadata?.phone;
-      const cleanUserPhone = typeof userPhone === 'string' ? userPhone.replace(/\D/g, '') : '';
-      const accountHistoryRequest = patientSupabase
+      const { data: tickets, error } = await patientSupabase
         .from('tickets')
-        .select('id, token_number, token_code, booking_date, patient_name, status, created_at, doctor_id')
+        .select(`
+          id,
+          token_number,
+          token_code,
+          booking_date,
+          patient_name,
+          phone_number,
+          status,
+          created_at,
+          doctor_id,
+          booking_fee_paid,
+          booking_payment_id,
+          wallet_credit_used,
+          invoice_no,
+          cancellation_free_token_credited_at,
+          doctors (
+            name,
+            room_number,
+            clinic_name
+          ),
+          doctor_slots (
+            slot_name,
+            start_time,
+            end_time
+          )
+        `)
         .eq('patient_user_id', currentUser.id)
         .order('created_at', { ascending: false })
         .limit(25);
-      const phoneHistoryRequest = cleanUserPhone.length >= 10
-        ? patientSupabase
-          .from('tickets')
-        .select('id, token_number, token_code, booking_date, patient_name, status, created_at, doctor_id')
-          .eq('phone_number', cleanUserPhone)
-          .order('created_at', { ascending: false })
-          .limit(25)
-        : null;
 
-      const [accountHistory, phoneHistory] = await Promise.all([
-        accountHistoryRequest,
-        phoneHistoryRequest,
-      ]);
       if (patientAccountProfileUserIdRef.current !== currentUser?.id) return;
-      if (accountHistory.error) throw accountHistory.error;
-      if (phoneHistory?.error) throw phoneHistory.error;
-
-      const ticketsById = new Map<string, PatientHistoryTicket>();
-      for (const ticket of [...(accountHistory.data || []), ...(phoneHistory?.data || [])]) {
-        ticketsById.set(ticket.id, ticket as PatientHistoryTicket);
-      }
+      if (error) throw error;
 
       const clinicDate = getClinicDateString();
       setHistoryTickets(
-        [...ticketsById.values()]
+        ((tickets || []) as PatientHistoryTicket[])
           .map((ticket) =>
             ticket.booking_date < clinicDate && ['waiting', 'skipped'].includes(ticket.status)
               ? { ...ticket, status: 'expired' }
@@ -1977,6 +2141,55 @@ function DoctorBookingDirectoryContent() {
       if (patientAccountProfileUserIdRef.current === currentUser?.id) {
         setHistoryLoading(false);
       }
+    }
+  };
+
+  const handleOpenHistoryDetails = async (ticket: PatientHistoryTicket) => {
+    setSelectedHistoryTicket(ticket);
+    setShowHistorySlipPreview(false);
+    setHistorySlipPreview({
+      ticket,
+      status: 'loading',
+      receipt: null,
+      message: '',
+      printedAt: new Date().toISOString(),
+    });
+
+    try {
+      const { data: { session }, error: sessionError } = await patientSupabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!session) throw new Error('Your session has expired. Sign in again to view this slip.');
+
+      const response = await fetch(
+        `/api/patient/bookings/${encodeURIComponent(ticket.id)}/receipt`,
+        {
+          headers: { authorization: `Bearer ${session.access_token}` },
+          cache: 'no-store',
+        }
+      );
+      const result: unknown = await response.json();
+      const receipt = isObjectRecord(result) ? result.receipt : null;
+      if (!response.ok) {
+        const message = isObjectRecord(result) && typeof result.error === 'string'
+          ? result.error
+          : 'Unable to load this booking slip.';
+        throw new Error(message);
+      }
+      if (!isPrintableReceiptDetails(receipt)) {
+        throw new Error('The booking slip response was invalid.');
+      }
+
+      setHistorySlipPreview((current) => current?.ticket.id === ticket.id
+        ? { ...current, status: 'ready', receipt, message: '' }
+        : current);
+    } catch (error) {
+      setHistorySlipPreview((current) => current?.ticket.id === ticket.id
+        ? {
+            ...current,
+            status: 'error',
+            message: getErrorMessage(error, 'Unable to load this booking slip.'),
+          }
+        : current);
     }
   };
   
@@ -3448,10 +3661,19 @@ function DoctorBookingDirectoryContent() {
           : 'Unable to cancel token. Please contact the clinic reception.';
         throw new Error(message);
       }
-      if (!isObjectRecord(result) || result.result !== 'cancelled') {
+      if (
+        !isObjectRecord(result)
+        || result.result !== 'cancelled'
+        || typeof result.free_token_credited !== 'boolean'
+      ) {
         throw new Error('The cancellation response was invalid. Please refresh and try again.');
       }
 
+      if (result.free_token_credited) {
+        setPatientAccountProfile((profile) => profile
+          ? { ...profile, free_tokens_balance: profile.free_tokens_balance + 1 }
+          : profile);
+      }
       setConfirmedTicket(null);
       setPatientName('');
       setPhone('');
@@ -3505,6 +3727,18 @@ function DoctorBookingDirectoryContent() {
   const confirmedTicketIsNextInLine = confirmedTicket?.status === 'waiting'
     && patientsAhead === 0
     && (confirmedTicketSlotPhase === 'active' || confirmedTicketSlotPhase === null);
+  const printReceiptState = confirmedTicket
+    && !isSharedTicketViewer
+    && confirmedTicket.booking_amount > 0
+    && confirmedTicket.patient_user_id === currentUser?.id
+    && paymentReceiptState?.ticketId === confirmedTicket.id
+    ? paymentReceiptState
+    : null;
+  const paymentReceiptRequired = Boolean(
+    confirmedTicket
+    && confirmedTicket.booking_amount > 0
+    && !isSharedTicketViewer
+  );
   const confirmedTicketShiftName = confirmedTicket?.slot_name.trim() ?? '';
   const confirmedTicketShiftLabel = confirmedTicketShiftName
     ? confirmedTicketShiftName.toLowerCase().endsWith(' shift')
@@ -3513,12 +3747,69 @@ function DoctorBookingDirectoryContent() {
     : '';
   const nowServingTokenLabel = nowServingToken?.trim();
   const modalDoctor = selectedDoctor ?? detailsDoctor;
+  const historyDetailsTicket = selectedHistoryTicket;
+  const historyDetailsDoctor = historyDetailsTicket
+    ? Array.isArray(historyDetailsTicket.doctors)
+      ? historyDetailsTicket.doctors[0]
+      : historyDetailsTicket.doctors
+    : null;
+  const historyDetailsReceiptState = historyDetailsTicket
+    && historySlipPreview?.ticket.id === historyDetailsTicket.id
+    ? historySlipPreview
+    : null;
+  const historyDetailsReceipt = historyDetailsReceiptState?.status === 'ready'
+    ? historyDetailsReceiptState.receipt
+    : null;
+  const historyDetailsIsPaid = Boolean(
+    historyDetailsTicket
+    && hasOriginalPaymentEvidence(historyDetailsTicket, historyDetailsReceipt)
+  );
+  const historyDetailsHasCancellationCredit = Boolean(
+    historyDetailsTicket
+    && historyDetailsIsPaid
+    && historyDetailsTicket.status === 'cancelled'
+    && historyDetailsTicket.cancellation_free_token_credited_at
+  );
+  const historyDetailsHasWalletCreditUsed = historyDetailsTicket?.wallet_credit_used === true;
+  const historyDetailsHasWalletEvent = historyDetailsHasCancellationCredit
+    || historyDetailsHasWalletCreditUsed;
+  const historyDetailsStatusClass = historyDetailsTicket?.status === 'completed'
+    ? 'bg-emerald-50 text-emerald-700'
+    : historyDetailsTicket?.status === 'cancelled'
+      ? 'bg-rose-50 text-rose-700'
+      : historyDetailsTicket?.status === 'skipped'
+        ? 'bg-amber-50 text-amber-700'
+        : historyDetailsTicket?.status === 'expired'
+          ? 'bg-slate-100 text-slate-600'
+          : 'bg-blue-50 text-blue-700';
+  const historyDetailsShortBookingId = historyDetailsTicket?.id.slice(0, 8).toUpperCase() ?? '';
   const handleBookNewToken = useCallback(() => {
     setActiveTab('DIRECTORY');
     setConfirmedTicket(null);
   }, []);
   return (
     <div className="booking-motion-root min-h-screen scroll-smooth bg-slate-50 pb-16 text-slate-900">
+      {confirmedTicket && (
+        <PrintableTokenSlip
+          bookingId={confirmedTicket.id}
+          tokenCode={confirmedTicket.token_code}
+          clinicName={confirmedTicket.clinic_name}
+          doctorName={confirmedTicket.doctor_name}
+          roomNumber={confirmedTicket.room_number}
+          slotName={confirmedTicket.slot_name}
+          startTime={confirmedTicket.slot_start_time}
+          endTime={confirmedTicket.slot_end_time}
+          visitDate={confirmedTicket.booking_date}
+          patientName={confirmedTicket.patient_name}
+          phone={confirmedTicket.phone}
+          payment={printReceiptState?.status === 'ready' ? printReceiptState.receipt : null}
+          isSharedView={isSharedTicketViewer}
+          printedAt={printGeneratedAt}
+          isPrintActive={!historySlipPreview}
+          originalAmountPaid={confirmedTicket.booking_amount}
+          isCancelled={confirmedTicket.status === 'cancelled'}
+        />
+      )}
       {scheduleUpdateToast && (
         <div
           className="fixed right-4 top-4 z-50 flex max-w-sm items-center gap-2 rounded-xl border border-emerald-200 bg-white px-4 py-3 text-sm font-semibold text-emerald-800 shadow-lg"
@@ -3557,7 +3848,7 @@ function DoctorBookingDirectoryContent() {
       )}
 
       {/* Header Banner */}
-      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-950 text-white shadow-sm backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-950 text-white shadow-sm backdrop-blur-md print:hidden">
         <div className="mx-auto max-w-5xl px-4 py-4 sm:px-6 sm:py-5">
           <div className="flex items-center justify-between gap-3 sm:gap-4">
             <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
@@ -3806,6 +4097,7 @@ function DoctorBookingDirectoryContent() {
         
         {/* VIEW 1: ACTIVE / CONFIRMED TOKEN SLIP & LIVE TRACKER */}
         {confirmedTicket && (
+          <>
           <div className="mb-10 max-w-md mx-auto bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in duration-200">
             
             {/* Dynamic Status Header */}
@@ -3959,7 +4251,7 @@ function DoctorBookingDirectoryContent() {
                 onClick={() => setExpandedConfirmedTicketId((currentId) =>
                   currentId === confirmedTicket.id ? null : confirmedTicket.id
                 )}
-                className="flex min-h-8 w-full items-center justify-center gap-1.5 py-1 text-xs font-bold text-slate-600 transition hover:text-blue-700 focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 cursor-pointer"
+                className="flex min-h-8 w-full items-center justify-center gap-1.5 py-1 text-xs font-bold text-slate-600 transition hover:text-blue-700 focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 cursor-pointer print:hidden"
               >
                 {expandedConfirmedTicketId === confirmedTicket.id ? 'Show less' : 'Show more details'}
                 <ChevronDown className={`h-4 w-4 transition-transform ${expandedConfirmedTicketId === confirmedTicket.id ? 'rotate-180' : ''}`} />
@@ -4021,7 +4313,7 @@ function DoctorBookingDirectoryContent() {
               </div>
 
               {/* Action Buttons */}
-              <div className={confirmedTicket.status === 'waiting' ? 'grid grid-cols-2 gap-2.5' : 'space-y-2.5'}>
+              <div className={`print:hidden ${confirmedTicket.status === 'waiting' ? 'grid grid-cols-2 gap-2.5' : 'space-y-2.5'}`}>
                 {!isSharedTicketViewer
                   && currentUser?.id === confirmedTicket.patient_user_id
                   && (
@@ -4030,7 +4322,7 @@ function DoctorBookingDirectoryContent() {
                         type="button"
                         disabled={copyTrackingLinkLoading}
                         onClick={() => void handleCopyTrackingLink()}
-                        className={`w-full px-2 py-3 rounded-xl border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-bold transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 ${
+                        className={`w-full px-2 py-3 rounded-xl border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-bold transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 print:hidden ${
                           confirmedTicket.status === 'waiting' ? 'col-span-2' : ''
                         }`}
                       >
@@ -4054,11 +4346,21 @@ function DoctorBookingDirectoryContent() {
                 <div className={`flex w-full items-center gap-2.5 ${confirmedTicket.status === 'waiting' ? 'col-span-2' : ''}`}>
                   <button
                     type="button"
-                    onClick={() => window.print()}
-                    className="flex h-11 min-w-0 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-slate-900 px-2 text-xs font-bold text-white transition-colors hover:bg-black cursor-pointer"
+                    disabled={paymentReceiptRequired && printReceiptState?.status !== 'ready'}
+                    onClick={() => {
+                      setPrintGeneratedAt(new Date().toISOString());
+                      const hasPaidReceiptEvidence = confirmedTicket.booking_amount > 0
+                        || (printReceiptState?.status === 'ready' && printReceiptState.receipt.kind === 'paid');
+                      printWithDocumentTitle(hasPaidReceiptEvidence);
+                    }}
+                    className="flex h-11 min-w-0 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-slate-900 px-2 text-xs font-bold text-white transition-colors hover:bg-black cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Printer className="w-4 h-4 shrink-0" />
-                    <span>Print / Save Slip</span>
+                    <span>
+                      {paymentReceiptRequired && !printReceiptState
+                        ? 'Loading receipt...'
+                        : 'Print / Save Slip'}
+                    </span>
                   </button>
 
                   {confirmedTicket.status === 'waiting'
@@ -4076,6 +4378,11 @@ function DoctorBookingDirectoryContent() {
                       </button>
                     )}
                 </div>
+                {printReceiptState?.status === 'error' && (
+                  <p role="alert" className="col-span-2 text-center text-xs font-semibold text-rose-700">
+                    {printReceiptState.message}
+                  </p>
+                )}
 
                 {confirmedTicket.status === 'waiting'
                   && !isSharedTicketViewer
@@ -4123,6 +4430,7 @@ function DoctorBookingDirectoryContent() {
 
             </div>
           </div>
+          </>
         )}
 
         {showPatientFeedbackModal && confirmedTicket && (
@@ -4820,15 +5128,54 @@ function DoctorBookingDirectoryContent() {
       {showHistory && currentUser && (
         <div className="booking-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
           <div className="booking-bottom-sheet flex max-h-[min(42rem,90vh)] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
-            <div className="flex items-start justify-between border-b border-slate-100 bg-slate-50/80 px-5 py-4 sm:px-6">
-              <div>
-                <span className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-blue-600">Patient profile</span>
-                <h2 className="mt-1 text-lg font-black text-slate-900">Booking History</h2>
-                <p className="mt-0.5 text-xs text-slate-500">Your recent queue tokens and consultation status.</p>
+            <div className="sticky top-0 z-20 flex shrink-0 items-start justify-between gap-4 border-b border-slate-100 bg-white px-5 py-4 sm:px-6">
+              <div className="min-w-0 flex-1">
+                {selectedHistoryTicket && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedHistoryTicket(null);
+                      setHistorySlipPreview(null);
+                      setShowHistorySlipPreview(false);
+                    }}
+                    className="mb-2 inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                    Back
+                  </button>
+                )}
+                <span className="block text-[10px] font-extrabold uppercase tracking-[0.18em] text-blue-600">
+                  Patient profile
+                </span>
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-black text-slate-900">
+                    {selectedHistoryTicket ? 'Booking Details' : 'Booking History'}
+                  </h2>
+                  {selectedHistoryTicket && (
+                    <>
+                      <span className="rounded-lg bg-blue-50 px-2 py-1 text-xs font-black text-blue-700">
+                        {selectedHistoryTicket.token_code}
+                      </span>
+                      <span className={`rounded-full px-2.5 py-1 text-[10px] font-extrabold capitalize ${historyDetailsStatusClass}`}>
+                        {selectedHistoryTicket.status.replaceAll('-', ' ')}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <p className="mt-1 truncate text-xs text-slate-500">
+                  {selectedHistoryTicket
+                    ? `${historyDetailsDoctor?.name || 'Doctor'} · ${historyDetailsDoctor?.clinic_name || 'Clinic'}`
+                    : 'Your recent queue tokens and consultation status.'}
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowHistory(false)}
+                onClick={() => {
+                  setShowHistory(false);
+                  setSelectedHistoryTicket(null);
+                  setHistorySlipPreview(null);
+                  setShowHistorySlipPreview(false);
+                }}
                 className="flex h-8 w-8 items-center justify-center rounded-xl text-lg font-bold text-slate-400 transition-colors hover:bg-white hover:text-slate-700 cursor-pointer"
                 aria-label="Close booking history"
               >
@@ -4836,7 +5183,10 @@ function DoctorBookingDirectoryContent() {
               </button>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-6">
+            <div
+              aria-hidden={Boolean(selectedHistoryTicket)}
+              className={`min-h-0 flex-1 overflow-y-auto p-5 sm:p-6 ${selectedHistoryTicket ? 'hidden' : ''}`}
+            >
               {historyLoading ? (
                 <div className="py-12 text-center">
                   <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-4 border-blue-600 border-t-transparent" />
@@ -4855,8 +5205,7 @@ function DoctorBookingDirectoryContent() {
               ) : (
                 <div className="space-y-3">
                   {historyTickets.map((ticket) => {
-                    const doctor = doctors.find((item) => item.id === ticket.doctor_id);
-                    const statusLabel = ticket.status.replaceAll('-', ' ');
+                    const doctor = Array.isArray(ticket.doctors) ? ticket.doctors[0] : ticket.doctors;
                     const statusClass = ticket.status === 'completed'
                       ? 'bg-emerald-50 text-emerald-700'
                       : ticket.status === 'cancelled'
@@ -4868,26 +5217,248 @@ function DoctorBookingDirectoryContent() {
                             : 'bg-blue-50 text-blue-700';
 
                     return (
-                      <div key={ticket.id} className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
-                        <div className="flex min-w-0 items-center gap-3">
-                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-sm font-black text-blue-700">
-                            {ticket.token_code}
-                          </div>
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-black text-slate-800">{doctor?.name || 'Doctor consultation'}</p>
-                            <p className="truncate text-[11px] text-slate-500">
-                              {ticket.patient_name} · {doctor?.clinic_name || 'Clinic'} · {ticket.booking_date}
-                            </p>
-                          </div>
-                        </div>
-                        <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-extrabold capitalize ${statusClass}`}>
-                          {statusLabel}
+                      <button
+                        key={ticket.id}
+                        type="button"
+                        onClick={() => void handleOpenHistoryDetails(ticket)}
+                        aria-label={`Open details for token ${ticket.token_code}, ${doctor?.name || 'Doctor'}, ${ticket.booking_date}`}
+                        className="group flex w-full items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3 text-left transition-colors hover:border-blue-200 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                      >
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-xs font-black text-blue-700">
+                          {ticket.token_code}
                         </span>
-                      </div>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-black text-slate-800">
+                            {doctor?.name || 'Doctor consultation'}
+                          </span>
+                          <span className="mt-0.5 block truncate text-[11px] text-slate-500">
+                            {ticket.booking_date}
+                          </span>
+                        </span>
+                        <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-extrabold capitalize ${statusClass}`}>
+                          {ticket.status.replaceAll('-', ' ')}
+                        </span>
+                        <ChevronRight className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-blue-600" />
+                      </button>
                     );
                   })}
                 </div>
               )}
+            </div>
+
+            {historyDetailsTicket && (
+              <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 sm:px-5">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 px-3 py-2">
+                    <span className="text-xs font-medium text-slate-500">Booking ID</span>
+                    <span className="font-mono text-xs font-bold text-slate-800">
+                      {historyDetailsShortBookingId}
+                    </span>
+                  </div>
+
+                  <section className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+                    <h3 className="text-xs font-extrabold uppercase tracking-[0.12em] text-slate-500">
+                      Payment Summary
+                    </h3>
+                    <dl className="mt-1">
+                      <BookingHistoryDetailRow
+                        label="Payment"
+                        value={historyDetailsReceipt?.kind === 'paid'
+                          ? 'PAID'
+                          : historyDetailsIsPaid
+                            ? historyDetailsReceiptState?.status === 'loading'
+                              ? 'Loading payment details'
+                              : 'Payment details unavailable'
+                            : 'FREE TOKEN'}
+                      />
+                      {historyDetailsIsPaid ? (
+                        <>
+                          <BookingHistoryDetailRow
+                            label="Invoice No"
+                            value={historyDetailsReceipt?.kind === 'paid'
+                              ? historyDetailsReceipt.invoice_no
+                              : historyDetailsTicket.invoice_no || 'Unavailable'}
+                          />
+                          <BookingHistoryDetailRow
+                            label="Payment ID"
+                            value={historyDetailsReceipt?.kind === 'paid'
+                              ? historyDetailsReceipt.razorpay_payment_id
+                              : historyDetailsReceiptState?.status === 'loading'
+                                ? 'Loading payment details'
+                                : 'Unavailable'}
+                          />
+                          <BookingHistoryDetailRow
+                            label="Amount Paid"
+                            value={historyDetailsReceipt?.kind === 'paid'
+                              ? `₹${historyDetailsReceipt.amount_paid.toLocaleString('en-IN', {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })}`
+                              : Number(historyDetailsTicket.booking_fee_paid ?? 0) > 0
+                                ? `₹${Number(historyDetailsTicket.booking_fee_paid).toLocaleString('en-IN', {
+                                    minimumFractionDigits: 2,
+                                    maximumFractionDigits: 2,
+                                  })}`
+                                : historyDetailsReceiptState?.status === 'loading'
+                                  ? 'Loading payment details'
+                                  : 'Unavailable'}
+                          />
+                          {historyDetailsReceipt?.kind === 'paid' && (
+                            <BookingHistoryDetailRow
+                              label="Paid At"
+                              value={new Date(historyDetailsReceipt.paid_at).toLocaleString('en-IN', {
+                                dateStyle: 'medium',
+                                timeStyle: 'short',
+                                timeZone: 'Asia/Kolkata',
+                              })}
+                            />
+                          )}
+                        </>
+                      ) : (
+                        <BookingHistoryDetailRow label="Amount Paid" value="₹0" />
+                      )}
+                    </dl>
+                  </section>
+
+                  {historyDetailsHasWalletEvent && (
+                    <section className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2">
+                      <h3 className="text-xs font-extrabold uppercase tracking-[0.12em] text-emerald-800">
+                        Wallet / Transaction Note
+                      </h3>
+                      <div className="mt-1 space-y-1 text-xs leading-5 text-emerald-900">
+                        {historyDetailsHasWalletCreditUsed && (
+                          <p>1 free wallet credit was used for this booking.</p>
+                        )}
+                        {historyDetailsHasCancellationCredit && (
+                          <p>1 free token was credited to your wallet. No cash refund was issued.</p>
+                        )}
+                      </div>
+                    </section>
+                  )}
+
+                  {historyDetailsReceiptState?.status === 'error' && (
+                    <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
+                      {historyDetailsReceiptState.message}
+                    </p>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setShowHistorySlipPreview(true)}
+                    className="flex w-full items-center justify-center rounded-xl bg-slate-900 px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-black"
+                  >
+                    {historyDetailsIsPaid ? 'View Receipt' : 'View Slip'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {showHistory && currentUser && showHistorySlipPreview && historySlipPreview && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="patient-history-slip-title"
+          className="history-slip-preview fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4"
+        >
+          <div className="flex max-h-[min(56rem,94vh)] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+            <header className="flex items-center justify-between gap-4 border-b border-slate-100 bg-slate-50 px-5 py-4 print:hidden">
+              <div>
+                <h2 id="patient-history-slip-title" className="text-base font-black text-slate-900">
+                  {hasOriginalPaymentEvidence(historySlipPreview.ticket, historySlipPreview.receipt)
+                    ? 'View Receipt'
+                    : 'View Slip'}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Token {historySlipPreview.ticket.token_code}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  disabled={historySlipPreview.status !== 'ready'}
+                  onClick={() => {
+                    if (historySlipPreview.status !== 'ready' || !historySlipPreview.receipt) return;
+                    const printedAt = new Date().toISOString();
+                    setHistorySlipPreview((current) => current
+                      ? { ...current, printedAt }
+                      : null);
+                    printWithDocumentTitle(hasOriginalPaymentEvidence(
+                      historySlipPreview.ticket,
+                      historySlipPreview.receipt
+                    ));
+                  }}
+                  className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-black disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Print / Save PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowHistorySlipPreview(false)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-100"
+                >
+                  Close
+                </button>
+              </div>
+            </header>
+
+            <div className="min-h-0 flex-1 overflow-y-auto bg-slate-100 p-4 sm:p-6">
+              {historySlipPreview.status === 'loading' ? (
+                <div className="py-16 text-center">
+                  <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-4 border-blue-600 border-t-transparent" />
+                  <p className="text-xs font-bold text-slate-500">Loading booking slip...</p>
+                </div>
+              ) : historySlipPreview.status === 'error' ? (
+                <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm font-semibold text-rose-700">
+                  {historySlipPreview.message}
+                </p>
+              ) : historySlipPreview.receipt ? (
+                <PrintableTokenSlip
+                  bookingId={historySlipPreview.ticket.id}
+                  tokenCode={historySlipPreview.ticket.token_code}
+                  clinicName={Array.isArray(historySlipPreview.ticket.doctors)
+                    ? historySlipPreview.ticket.doctors[0]?.clinic_name || 'Clinic'
+                    : historySlipPreview.ticket.doctors?.clinic_name || 'Clinic'}
+                  doctorName={Array.isArray(historySlipPreview.ticket.doctors)
+                    ? historySlipPreview.ticket.doctors[0]?.name || 'Doctor'
+                    : historySlipPreview.ticket.doctors?.name || 'Doctor'}
+                  roomNumber={Array.isArray(historySlipPreview.ticket.doctors)
+                    ? historySlipPreview.ticket.doctors[0]?.room_number || ''
+                    : historySlipPreview.ticket.doctors?.room_number || ''}
+                  slotName={Array.isArray(historySlipPreview.ticket.doctor_slots)
+                    ? historySlipPreview.ticket.doctor_slots[0]?.slot_name || 'OPD'
+                    : historySlipPreview.ticket.doctor_slots?.slot_name || 'OPD'}
+                  startTime={Array.isArray(historySlipPreview.ticket.doctor_slots)
+                    ? historySlipPreview.ticket.doctor_slots[0]?.start_time || ''
+                    : historySlipPreview.ticket.doctor_slots?.start_time || ''}
+                  endTime={Array.isArray(historySlipPreview.ticket.doctor_slots)
+                    ? historySlipPreview.ticket.doctor_slots[0]?.end_time || ''
+                    : historySlipPreview.ticket.doctor_slots?.end_time || ''}
+                  visitDate={historySlipPreview.ticket.booking_date}
+                  patientName={historySlipPreview.ticket.patient_name}
+                  phone={historySlipPreview.ticket.phone_number || ''}
+                  payment={historySlipPreview.receipt}
+                  isSharedView={false}
+                  printedAt={historySlipPreview.printedAt}
+                  originalAmountPaid={Number(historySlipPreview.ticket.booking_fee_paid ?? 0)}
+                  originalInvoiceNo={historySlipPreview.ticket.invoice_no}
+                  originalPaymentId={historySlipPreview.receipt.kind === 'paid'
+                    ? historySlipPreview.receipt.razorpay_payment_id
+                    : null}
+                  originalPaidAt={historySlipPreview.receipt.kind === 'paid'
+                    ? historySlipPreview.receipt.paid_at
+                    : null}
+                  isCancelled={historySlipPreview.ticket.status === 'cancelled'}
+                  isPreview
+                  isPrintActive
+                  cancellationFreeTokenCredited={Boolean(
+                    historySlipPreview.ticket.status === 'cancelled'
+                    && historySlipPreview.ticket.cancellation_free_token_credited_at
+                  )}
+                />
+              ) : null}
             </div>
           </div>
         </div>
