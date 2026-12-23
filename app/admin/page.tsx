@@ -179,6 +179,8 @@ export default function AdminPage() {
         if (response.status === 401 || response.status === 403) {
           setAdminAuthorized(false);
           setSession(null);
+          setErrorMessage('');
+          return;
         }
         throw new Error(result.error || 'Unable to load admin data.');
       }

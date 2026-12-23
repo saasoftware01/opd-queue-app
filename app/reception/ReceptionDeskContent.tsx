@@ -1316,15 +1316,20 @@ export default function ReceptionDeskPage() {
     setShowDoctorProfile(false);
     setShowClinicSettingsModal(false);
 
-    const { data: authData, error: authError } = await supabase.auth.getUser();
-    if (authError) {
+    const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+    if (sessionError) {
       setDoctorAccountPhone('');
-      setDoctorEditError(getErrorMessage(authError, 'Could not load the clinic account mobile number.'));
+      setDoctorEditError(getErrorMessage(sessionError, 'Could not load the clinic account mobile number.'));
+    } else if (!session) {
+      setDoctorAccountPhone('');
+      setShowDoctorEdit(false);
+      router.replace('/login');
+      return;
     } else {
-      const metadataPhone = authData.user?.user_metadata?.phone;
+      const metadataPhone = session.user.user_metadata?.phone;
       const accountPhone = typeof metadataPhone === 'string'
         ? metadataPhone
-        : authData.user?.phone || '';
+        : session.user.phone || '';
       setDoctorAccountPhone(accountPhone.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, ''));
     }
     setShowDoctorEdit(true);

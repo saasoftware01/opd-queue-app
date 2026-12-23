@@ -4388,12 +4388,6 @@ function DoctorBookingDirectoryContent() {
         {/* VIEW 3: DOCTOR DIRECTORY LIST */}
         {activeTab === 'DIRECTORY' && !confirmedTicket && (
           <div>
-            <div className="mb-4">
-              <h2 className="text-sm font-black text-slate-500 uppercase tracking-wider">
-                Available Doctors ({filteredDoctors.length})
-              </h2>
-            </div>
-
             {queueRefreshFailed && (
               <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800" role="status">
                 Live doctor card data could not be refreshed. Retrying automatically.
@@ -5005,7 +4999,6 @@ function DoctorBookingDirectoryContent() {
                       return (
                         <option key={slot.id} value={slot.id} disabled={unavailable}>
                           {slot.slot_name} ({formatDoctorSlotTiming(slot)})
-                          {unavailable ? ' · unavailable' : ''}
                         </option>
                       );
                     })}
