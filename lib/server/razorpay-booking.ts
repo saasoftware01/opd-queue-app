@@ -145,7 +145,7 @@ export async function completeRazorpayBookingPayment(
     .update({
       status: 'paid',
       razorpay_payment_id: completion.paymentId,
-      paid_at: new Date().toISOString(),
+      paid_at: bookingPayment.paid_at || new Date().toISOString(),
     })
     .eq('id', bookingPayment.id)
     .in('status', ['created', 'paid']);

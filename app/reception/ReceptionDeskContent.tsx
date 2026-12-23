@@ -1316,15 +1316,20 @@ export default function ReceptionDeskPage() {
     setShowDoctorProfile(false);
     setShowClinicSettingsModal(false);
 
-    const { data: authData, error: authError } = await supabase.auth.getUser();
-    if (authError) {
+    const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+    if (sessionError) {
       setDoctorAccountPhone('');
-      setDoctorEditError(getErrorMessage(authError, 'Could not load the clinic account mobile number.'));
+      setDoctorEditError(getErrorMessage(sessionError, 'Could not load the clinic account mobile number.'));
+    } else if (!session) {
+      setDoctorAccountPhone('');
+      setShowDoctorEdit(false);
+      router.replace('/login');
+      return;
     } else {
-      const metadataPhone = authData.user?.user_metadata?.phone;
+      const metadataPhone = session.user.user_metadata?.phone;
       const accountPhone = typeof metadataPhone === 'string'
         ? metadataPhone
-        : authData.user?.phone || '';
+        : session.user.phone || '';
       setDoctorAccountPhone(accountPhone.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, ''));
     }
     setShowDoctorEdit(true);
@@ -1743,13 +1748,12 @@ export default function ReceptionDeskPage() {
                 >
                   <div className="border-b border-blue-100 bg-blue-50 px-4 py-4 text-slate-900">
                     <div className="flex items-start justify-between gap-3">
-                      <div className="flex min-w-0 items-start gap-3">
-                        <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-sm">
-                          <UserRound className="h-6 w-6" />
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-sm">
+                          <UserRound className="h-5 w-5" />
                         </span>
                         <div className="min-w-0 flex-1">
-                          <p className="whitespace-normal break-words text-sm font-black">{currentDoctor.name}</p>
-                          <p className="truncate text-[11px] text-slate-500">{currentDoctor.clinic_name || 'Clinic'} · Room {currentDoctor.room_number}</p>
+                          <p className="truncate text-base font-black leading-tight">{currentDoctor.name}</p>
                         </div>
                       </div>
                       <button

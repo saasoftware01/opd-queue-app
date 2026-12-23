@@ -92,6 +92,62 @@ body {
   }
 }
 
+@page token-slip-page {
+  size: A4;
+  margin: 12mm;
+}
+
+@media print {
+  .booking-motion-root {
+    background: #fff !important;
+    color: #000 !important;
+    height: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .booking-motion-root > * {
+    display: none !important;
+  }
+
+  .booking-motion-root > .printable-token-slip[data-print-active="true"],
+  .booking-motion-root > .history-slip-preview {
+    display: block !important;
+  }
+
+  .booking-motion-root * {
+    visibility: hidden !important;
+  }
+
+  .booking-motion-root .printable-token-slip:not([data-print-active="true"]) {
+    display: none !important;
+  }
+
+  .booking-motion-root .printable-token-slip[data-print-active="true"],
+  .booking-motion-root .printable-token-slip[data-print-active="true"] * {
+    visibility: visible !important;
+  }
+
+  .booking-motion-root .printable-token-slip[data-print-active="true"] {
+    page: token-slip-page;
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 999999 !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    background: #fff !important;
+    color: #000 !important;
+    box-shadow: none !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}
+
 .booking-motion-root :is(button, [role="button"], [data-tactile]) {
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;

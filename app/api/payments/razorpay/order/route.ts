@@ -174,13 +174,21 @@ export async function POST(request: Request) {
       return Response.json({ error: 'Bookings are unavailable for this doctor on the selected date.' }, { status: 409 });
     }
 
-    const { data: slot, error: slotError } = await auth.admin
-      .from('doctor_slots')
-      .select('id, slot_name, start_time, end_time')
-      .eq('id', slot_id)
-      .eq('doctor_id', doctor.id)
-      .eq('is_active', true)
-      .maybeSingle();
+    const [slotResult, clinicResult] = await Promise.all([
+      auth.admin
+        .from('doctor_slots')
+        .select('id, slot_name, start_time, end_time')
+        .eq('id', slot_id)
+        .eq('doctor_id', doctor.id)
+        .eq('is_active', true)
+        .maybeSingle(),
+      auth.admin
+        .from('clinics')
+        .select('id, name, is_listed, location_latitude, location_longitude')
+        .eq('id', doctor.clinic_id)
+        .maybeSingle(),
+    ]);
+    const { data: slot, error: slotError } = slotResult;
 
     if (slotError) {
       console.error('Online booking slot lookup failed:', slotError);
@@ -204,11 +212,7 @@ export async function POST(request: Request) {
       }
     }
 
-    const { data: clinic, error: clinicError } = await auth.admin
-      .from('clinics')
-      .select('id, name, is_listed, location_latitude, location_longitude')
-      .eq('id', doctor.clinic_id)
-      .maybeSingle();
+    const { data: clinic, error: clinicError } = clinicResult;
 
     if (clinicError) {
       console.error('Online booking clinic lookup failed:', clinicError);
@@ -234,67 +238,6 @@ export async function POST(request: Request) {
         );
 
       if (!locationVerified) effectiveBookingSource = 'patient_online';
-    }
-
-    const { data: existingTicket, error: activeTicketError } = await auth.admin
-      .from('tickets')
-      .select('id')
-      .eq('doctor_id', doctor.id)
-      .eq('slot_id', slot.id)
-      .eq('booking_date', bookingDate)
-      .or(`patient_user_id.eq.${auth.user.id},phone_number.eq.${phoneNumber}`)
-      .in('status', ['waiting', 'in-consultation'])
-      .limit(1)
-      .maybeSingle();
-
-    if (activeTicketError) {
-      console.error('Online booking duplicate check failed:', activeTicketError);
-      return Response.json({ error: 'Unable to check for an existing booking.' }, { status: 500 });
-    }
-    if (existingTicket) {
-      return Response.json({
-        error: DUPLICATE_ACTIVE_SHIFT_BOOKING_MESSAGE,
-      }, { status: 409 });
-    }
-
-    const { data: dailyBookingStatus, error: dailyBookingStatusError } = await auth.admin.rpc(
-      'count_patient_daily_self_service_bookings',
-      {
-        p_patient_user_id: auth.user.id,
-        p_phone_number: phoneNumber,
-        p_booking_date: bookingDate,
-        p_booking_payment_id: null,
-      }
-    );
-
-    if (dailyBookingStatusError) {
-      console.error('Online booking daily token limit check failed:', dailyBookingStatusError);
-      if (dailyBookingStatusError.code === 'PGRST202' || dailyBookingStatusError.code === '42883') {
-        return Response.json({
-          error: 'The configured self-service booking limit is not installed in Supabase. Apply migrations through 20261222000100_admin_max_bookings_per_day.sql.',
-        }, { status: 503 });
-      }
-      return Response.json({ error: 'Unable to verify today’s token limit.' }, { status: 500 });
-    }
-
-    if (
-      !isRecord(dailyBookingStatus)
-      || typeof dailyBookingStatus.booking_count !== 'number'
-      || !Number.isInteger(dailyBookingStatus.booking_count)
-      || typeof dailyBookingStatus.max_bookings_per_day !== 'number'
-      || !Number.isInteger(dailyBookingStatus.max_bookings_per_day)
-      || dailyBookingStatus.max_bookings_per_day < MIN_SELF_SERVICE_BOOKINGS_PER_DAY
-      || dailyBookingStatus.max_bookings_per_day > MAX_SELF_SERVICE_BOOKINGS_PER_DAY
-    ) {
-      console.error('Online booking daily token limit check returned an invalid status:', dailyBookingStatus);
-      return Response.json({
-        error: 'The configured self-service booking limit is not installed in Supabase. Apply migrations through 20261222000100_admin_max_bookings_per_day.sql.',
-      }, { status: 503 });
-    }
-    const maxBookingsPerDay = dailyBookingStatus.max_bookings_per_day;
-    const dailyBookingLimitMessage = getSelfServiceDailyLimitMessage(maxBookingsPerDay);
-    if (dailyBookingStatus.booking_count >= maxBookingsPerDay) {
-      return Response.json({ error: dailyBookingLimitMessage }, { status: 409 });
     }
 
     const { data: bookingDecision, error: bookingDecisionError } = await auth.admin.rpc(
@@ -358,14 +301,17 @@ export async function POST(request: Request) {
     }
     if (bookingDecision.mode === 'daily_limit') {
       const decisionLimit = bookingDecision.max_bookings_per_day;
-      const currentLimit = typeof decisionLimit === 'number'
-        && Number.isInteger(decisionLimit)
-        && decisionLimit >= MIN_SELF_SERVICE_BOOKINGS_PER_DAY
-        && decisionLimit <= MAX_SELF_SERVICE_BOOKINGS_PER_DAY
-        ? decisionLimit
-        : maxBookingsPerDay;
+      if (
+        typeof decisionLimit !== 'number'
+        || !Number.isInteger(decisionLimit)
+        || decisionLimit < MIN_SELF_SERVICE_BOOKINGS_PER_DAY
+        || decisionLimit > MAX_SELF_SERVICE_BOOKINGS_PER_DAY
+      ) {
+        console.error('Patient booking daily limit decision returned an invalid limit:', bookingDecision);
+        return Response.json({ error: 'Unable to verify today’s token limit.' }, { status: 500 });
+      }
       return Response.json({
-        error: getSelfServiceDailyLimitMessage(currentLimit),
+        error: getSelfServiceDailyLimitMessage(decisionLimit),
       }, { status: 409 });
     }
     if (bookingDecision.mode === 'free') {
