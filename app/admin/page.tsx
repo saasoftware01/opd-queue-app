@@ -26,6 +26,7 @@ import {
   Stethoscope,
   Ticket,
   Users,
+  XCircle,
   UserRound,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
@@ -98,6 +99,8 @@ interface AdminOverview {
   doctors: number;
   patients: number;
   lifetimeTokens: number;
+  lifetimeExpiredTokens: number;
+  lifetimeCancelledTokens: number;
   bookingsToday: number;
   waitingToday: number;
   completedToday: number;
@@ -542,6 +545,20 @@ export default function AdminPage() {
                   value={overview?.lifetimeTokens}
                   icon={Ticket}
                   description="All recorded tickets, every status"
+                />
+                <MetricCard
+                  label="Lifetime expired"
+                  value={overview?.lifetimeExpiredTokens}
+                  icon={Clock3}
+                  description="Missed or unserviced past slots"
+                  iconClassName="bg-amber-50 text-amber-600"
+                />
+                <MetricCard
+                  label="Lifetime cancelled"
+                  value={overview?.lifetimeCancelledTokens}
+                  icon={XCircle}
+                  description="Cancelled by patients or clinics"
+                  iconClassName="bg-rose-50 text-rose-600"
                 />
                 <MetricCard label="Waiting today" value={overview?.waitingToday} icon={Clock3} />
                 <MetricCard label="Completed today" value={overview?.completedToday} icon={CheckCircle2} />
@@ -1205,17 +1222,19 @@ function MetricCard({
   value,
   icon: Icon,
   description,
+  iconClassName = 'bg-blue-50 text-blue-600',
 }: {
   label: string;
   value: number | undefined;
   icon: typeof LayoutDashboard;
   description?: string;
+  iconClassName?: string;
 }) {
   return (
     <article className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
       <div className="flex items-center justify-between gap-2">
         <p className="min-w-0 text-xs font-medium text-slate-500 sm:text-sm">{label}</p>
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600"><Icon className="h-4 w-4" /></span>
+        <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${iconClassName}`}><Icon className="h-4 w-4" /></span>
       </div>
       <p className="mt-3 text-2xl font-bold tracking-tight sm:mt-4 sm:text-3xl">{value === undefined ? '—' : value.toLocaleString('en-IN')}</p>
       {description && <p className="mt-1 text-xs text-slate-400">{description}</p>}
