@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 import { Department, Doctor, DoctorSlot } from '@/lib/types';
 import SuccessToast from '@/app/components/SuccessToast';
+import LogoutConfirmModal from '@/app/components/LogoutConfirmModal';
 import { getClinicDateRange, getClinicDateString, getClinicDayRange } from '@/lib/clinic-day';
 import { CLINIC_GEOFENCE_RADIUS_METERS } from '@/lib/clinic-geofence';
 import {
@@ -520,7 +521,7 @@ export default function ReceptionDeskPage() {
         const { data: { session }, error: sessionError } = await supabase.auth.getSession();
         if (sessionError) throw sessionError;
         if (!session) {
-          router.replace('/login');
+          router.replace('/login?reason=expired');
           return;
         }
 
@@ -1491,11 +1492,41 @@ export default function ReceptionDeskPage() {
   const confirmLogout = async () => {
     setShowLogoutModal(false);
     try {
-      await supabase.auth.signOut();
-      router.push('/login');
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) console.error('Unable to read the reception session during sign out:', sessionError);
+      if (session?.access_token) {
+        const logoutResponse = await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${session.access_token}` },
+          cache: 'no-store',
+        }).catch((error: unknown) => {
+          console.error('Server-side reception sign out failed:', error);
+          return null;
+        });
+        if (logoutResponse && !logoutResponse.ok) {
+          const result: unknown = await logoutResponse.json();
+          console.error(
+            typeof result === 'object'
+            && result !== null
+            && 'error' in result
+            && typeof result.error === 'string'
+              ? result.error
+              : 'Server-side sign out failed.'
+          );
+        }
+      } else {
+        await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' }).catch((error: unknown) => {
+          console.error('Server-side reception sign out failed:', error);
+        });
+      }
+      const { error } = await supabase.auth.signOut({ scope: 'local' });
+      if (error) throw error;
+      router.replace('/login?reason=expired');
     } catch (err) {
       console.error('Logout error:', err);
-      router.push('/login');
+      const { error } = await supabase.auth.signOut({ scope: 'local' });
+      if (error) console.error('Failed to clear the local reception session:', error);
+      router.replace('/login?reason=expired');
     }
   };
 
@@ -3753,46 +3784,11 @@ export default function ReceptionDeskPage() {
           </div>
         </div>
       )}
-      {showLogoutModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="logout-confirmation-title"
-            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
-          >
-            <div className="flex flex-col items-center text-center">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-                <LogOut className="h-5 w-5" />
-              </div>
-              <div className="mt-4">
-                <h3 id="logout-confirmation-title" className="text-base font-bold text-slate-900">
-                  Ready to leave the reception desk?
-                </h3>
-                <p className="mt-2 text-xs leading-5 text-slate-500">
-                  You can sign back in anytime to manage the patient queue.
-                </p>
-              </div>
-            </div>
-            <div className="mt-6 flex justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => setShowLogoutModal(false)}
-                className="cursor-pointer rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => void confirmLogout()}
-                className="cursor-pointer rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-blue-700"
-              >
-                Yes, Log Out
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <LogoutConfirmModal
+        open={showLogoutModal}
+        onCancel={() => setShowLogoutModal(false)}
+        onConfirm={confirmLogout}
+      />
       {showQuickTokenModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
           <div

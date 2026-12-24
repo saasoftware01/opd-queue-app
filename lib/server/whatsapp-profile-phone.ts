@@ -3,6 +3,7 @@ import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { findPatientPhoneAccount } from '@/lib/server/patient-phone-account';
 import { findClinicPhoneAccount } from '@/lib/server/clinic-phone-account';
+import { getValidAppSession } from '@/lib/server/auth-session';
 
 export type PhoneUpdateAudience = 'patient' | 'clinic';
 
@@ -27,6 +28,9 @@ export async function getPhoneUpdateUser(
   request: Request,
   audience: PhoneUpdateAudience
 ) {
+  const appSession = getValidAppSession(request, audience === 'patient' ? 'patient' : 'reception');
+  if (!appSession) return { user: null, error: null, accountStatus: null };
+
   const authorization = request.headers.get('authorization') || '';
   const tokenMatch = authorization.match(/^Bearer\s+(.+)$/i);
   if (!tokenMatch) return { user: null, error: null, accountStatus: null };
@@ -36,7 +40,9 @@ export async function getPhoneUpdateUser(
     if (authError.status === 401) return { user: null, error: null, accountStatus: null };
     return { user: null, error: authError, accountStatus: null };
   }
-  if (!data.user) return { user: null, error: null, accountStatus: null };
+  if (!data.user || data.user.id !== appSession.sub) {
+    return { user: null, error: null, accountStatus: null };
+  }
 
   const { data: account, error } = audience === 'clinic'
     ? await admin

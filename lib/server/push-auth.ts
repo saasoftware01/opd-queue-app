@@ -1,12 +1,21 @@
 import 'server-only';
 
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
+import { getValidAppSession } from '@/lib/server/auth-session';
 
 type PushAuthResult =
   | { admin: SupabaseClient; user: User }
   | { response: Response };
 
 export async function authenticatePushRequest(request: Request): Promise<PushAuthResult> {
+  const appSession = getValidAppSession(request, 'any');
+  if (!appSession) {
+    return { response: Response.json(
+      { error: 'A valid session is required.' },
+      { status: 401, headers: { 'Cache-Control': 'no-store' } }
+    ) };
+  }
+
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -28,7 +37,7 @@ export async function authenticatePushRequest(request: Request): Promise<PushAut
   });
   const { data: { user }, error } = await authClient.auth.getUser(accessToken);
 
-  if (error || !user) {
+  if (error || !user || user.id !== appSession.sub) {
     return { response: Response.json({ error: 'Your session is invalid or expired.' }, { status: 401 }) };
   }
 
