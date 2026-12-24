@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase/client';
+import { establishAppSession } from '@/lib/auth-session-client';
 import { getErrorMessage } from '@/lib/error-message';
 import {
   isValidIndianMobileNumber,
@@ -224,7 +225,6 @@ export default function RegisterClinicPage() {
       if (!authData.user) {
         throw new Error('Failed to create account. Please try again.');
       }
-
       const userId = authData.user.id;
 
       // 2. Create the Clinic/Hospital record
@@ -288,14 +288,22 @@ export default function RegisterClinicPage() {
 
       if (docError) throw docError;
 
+      if (!authData.session?.access_token) {
+        throw new Error('Clinic account created. Verify your email and sign in to continue.');
+      }
+      const appSession = await establishAppSession(authData.session.access_token);
+      if (appSession.role !== 'reception') {
+        throw new Error('The new clinic account could not be verified as a receptionist account.');
+      }
+
       setSuccessMsg('Registration successful! Redirecting to your workspace...');
       
       // 5. Intelligent Routing
       setTimeout(() => {
         if (orgType === 'SOLO_CLINIC') {
-          router.push(`/reception?doctor_id=${docData.id}`);
+          router.replace(`/reception?doctor_id=${docData.id}`);
         } else {
-          router.push('/reception');
+          router.replace('/reception');
         }
       }, 1200);
 

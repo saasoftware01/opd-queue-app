@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { Session } from '@supabase/supabase-js';
+import { establishAppSession } from '@/lib/auth-session-client';
 import { AlertCircle, KeyRound, LoaderCircle, ShieldCheck, Stethoscope } from 'lucide-react';
 import { isValidPassword, PASSWORD_PATTERN, PASSWORD_REQUIREMENT } from '@/lib/password-policy';
 import PasswordInput from '@/app/components/PasswordInput';
@@ -35,7 +36,8 @@ export default function RootPage() {
       || hashParams.get('error_description')
       || url.searchParams.get('error')
       || hashParams.get('error');
-    const hasRecoveryMarker = recoveryType === 'recovery' || Boolean(tokenHash) || queryParams.has('code');
+    const hasRecoveryMarker = recoveryType === 'recovery' || Boolean(tokenHash);
+    const isAuthCallback = queryParams.has('code') || Boolean(accessToken);
 
     if (callbackError) {
       const errorTimer = window.setTimeout(() => {
@@ -108,29 +110,59 @@ export default function RootPage() {
           return;
         }
 
-        const { data: clinic, error: clinicError } = await supabase
-          .from('clinics')
-          .select('id')
-          .eq('owner_id', data.session.user.id)
-          .maybeSingle();
-        if (clinicError) throw clinicError;
-        if (!active) return;
-
-        if (clinic) {
-          const { data: doctor, error: doctorError } = await supabase
-            .from('doctors')
-            .select('id')
-            .eq('clinic_id', clinic.id)
-            .limit(1)
-            .maybeSingle();
-          if (doctorError) throw doctorError;
-          if (doctor) {
-            router.replace(`/reception?doctor_id=${doctor.id}`);
+        let role: 'admin' | 'reception' | 'patient' | null = null;
+        if (isAuthCallback) {
+          const appSession = await establishAppSession(data.session.access_token);
+          role = appSession.role;
+        } else {
+          const statusResponse = await fetch('/api/auth/session', { cache: 'no-store' });
+          if (!statusResponse.ok) {
+            router.replace('/login?reason=expired');
             return;
           }
+          const status: unknown = await statusResponse.json();
+          if (
+            typeof status !== 'object'
+            || status === null
+            || !('role' in status)
+            || (status.role !== 'admin' && status.role !== 'reception' && status.role !== 'patient')
+          ) {
+            throw new Error('The server session response was invalid.');
+          }
+          role = status.role;
         }
 
-        router.replace('/reception');
+        if (!active) return;
+        if (role === 'admin') {
+          router.replace('/admin');
+        } else if (role === 'patient') {
+          router.replace('/book');
+        } else if (role === 'reception') {
+          const { data: clinic, error: clinicError } = await supabase
+            .from('clinics')
+            .select('id')
+            .eq('owner_id', data.session.user.id)
+            .limit(1)
+            .maybeSingle();
+          if (clinicError) throw clinicError;
+          if (!active) return;
+          if (clinic) {
+            const { data: doctor, error: doctorError } = await supabase
+              .from('doctors')
+              .select('id')
+              .eq('clinic_id', clinic.id)
+              .limit(1)
+              .maybeSingle();
+            if (doctorError) throw doctorError;
+            if (doctor) {
+              router.replace(`/reception?doctor_id=${doctor.id}`);
+              return;
+            }
+          }
+          router.replace('/reception');
+        } else {
+          router.replace('/login?reason=expired');
+        }
       } catch (error) {
         console.error('Auth redirect or recovery check failed:', error);
         if (active) {

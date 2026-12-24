@@ -2,9 +2,10 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense } from 'react';
 import { createPortal } from 'react-dom';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 import { patientSupabase } from '@/lib/supabase/patient-client';
+import { establishAppSession } from '@/lib/auth-session-client';
 import IndianCityField from '@/app/components/IndianCityField';
 import VerifiedPhoneEditor from '@/app/components/VerifiedPhoneEditor';
 import PasswordInput from '@/app/components/PasswordInput';
@@ -72,6 +73,24 @@ import {
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isConfirmedTicket(value: unknown): value is ConfirmedTicket {
+  return isObjectRecord(value)
+    && typeof value.id === 'string'
+    && typeof value.token_number === 'number'
+    && typeof value.token_code === 'string'
+    && typeof value.booking_date === 'string'
+    && typeof value.slot_name === 'string'
+    && typeof value.slot_start_time === 'string'
+    && typeof value.slot_end_time === 'string'
+    && typeof value.patient_name === 'string'
+    && typeof value.phone === 'string'
+    && typeof value.doctor_name === 'string'
+    && typeof value.clinic_name === 'string'
+    && typeof value.room_number === 'string'
+    && typeof value.booking_amount === 'number'
+    && typeof value.status === 'string';
 }
 
 interface DailyBookingQuotaStatus {
@@ -392,6 +411,9 @@ interface PatientHistoryTicket {
   status: string;
   created_at: string;
   doctor_id: string | null;
+  phone_number: string | null;
+  booking_fee_paid: number | string | null;
+  slot_id: string | null;
 }
 
 interface PatientAccountProfile {
@@ -522,8 +544,6 @@ async function fetchSharedTrackingSnapshot(credential: string): Promise<SharedTr
 }
 
 const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const PATIENT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
-const PATIENT_ACTIVITY_STORAGE_KEY = 'opd-queue-patient-last-activity';
 const PATIENT_CALL_ALERTS_STORAGE_KEY = 'opd-queue-call-alerts-enabled';
 
 function loadRazorpayCheckout(): Promise<RazorpayCheckoutConstructor> {
@@ -615,6 +635,7 @@ function formatRoomLabel(roomNumber: string | null | undefined): string {
 }
 
 function DoctorBookingDirectoryContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const urlClinicId = searchParams?.get('clinic_id') || null;
   const urlDoctorId = searchParams?.get('doctor_id') || null;
@@ -693,6 +714,7 @@ function DoctorBookingDirectoryContent() {
   const [dailyBookingStatusError, setDailyBookingStatusError] = useState(false);
   const isBookingView = Boolean(selectedDoctor && currentUser);
   const [authReady, setAuthReady] = useState(false);
+  const authFlowInProgressRef = useRef(false);
   const [patientAccountProfile, setPatientAccountProfile] = useState<PatientAccountProfile | null>(null);
   const [patientAccountProfileLoading, setPatientAccountProfileLoading] = useState(false);
   const [patientAccountProfileError, setPatientAccountProfileError] = useState('');
@@ -710,6 +732,7 @@ function DoctorBookingDirectoryContent() {
   const [patientOtpCooldownNow, setPatientOtpCooldownNow] = useState(() => Date.now());
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
+  const [rememberPatient, setRememberPatient] = useState(false);
   const [resetPhone, setResetPhone] = useState('');
   const [resetPassword, setResetPassword] = useState('');
   const [patientReferralCode, setPatientReferralCode] = useState('');
@@ -738,6 +761,7 @@ function DoctorBookingDirectoryContent() {
   const [historyTickets, setHistoryTickets] = useState<PatientHistoryTicket[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
+  const [historyDetailsTicket, setHistoryDetailsTicket] = useState<PatientHistoryTicket | null>(null);
   const [confirmedTicket, setConfirmedTicket] = useState<ConfirmedTicket | null>(null);
   const [isSharedTicketViewer, setIsSharedTicketViewer] = useState(false);
   const [sharedTrackingCredential, setSharedTrackingCredential] = useState<string | null>(null);
@@ -768,6 +792,86 @@ function DoctorBookingDirectoryContent() {
   const [feedbackDismissedTicketIds, setFeedbackDismissedTicketIds] = useState<Record<string, true>>({});
   const feedbackToastTimeoutRef = useRef<number | null>(null);
   const [callAlertPreference, setCallAlertPreference] = useState<{ userId: string; enabled: boolean } | null>(null);
+
+  const pushPortalHistoryView = (
+    view: 'doctor-details' | 'booking' | 'tracker' | 'receipt' | 'history' | 'history-details',
+    payload?: unknown
+  ) => {
+    const currentState = window.history.state && typeof window.history.state === 'object'
+      ? window.history.state
+      : {};
+    window.history.pushState(
+      { ...currentState, mediQueueView: view, mediQueuePayload: payload },
+      '',
+      window.location.href
+    );
+  };
+
+  const closePortalHistoryView = (view: string, fallback: () => void) => {
+    const state = window.history.state as { mediQueueView?: unknown } | null;
+    if (state?.mediQueueView === view) window.history.back();
+    else fallback();
+  };
+
+  useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      const state = isObjectRecord(event.state) ? event.state : {};
+      const view = state.mediQueueView;
+      const payload = state.mediQueuePayload;
+
+      if (view === 'doctor-details') {
+        setSelectedDoctor(null);
+        setConfirmedTicket(null);
+        setShowHistory(false);
+        return;
+      }
+      if (view === 'booking') {
+        setConfirmedTicket(null);
+        setShowHistory(false);
+        if (isObjectRecord(payload) && typeof payload.doctorId === 'string') {
+          const doctor = doctors.find((item) => item.id === payload.doctorId);
+          if (doctor) setSelectedDoctor(doctor);
+        }
+        return;
+      }
+      if (view === 'tracker') {
+        setConfirmedTicket(null);
+        setActiveTab('TRACKER');
+        setShowHistory(false);
+        return;
+      }
+      if (view === 'receipt') {
+        setShowHistory(false);
+        if (isObjectRecord(payload) && isConfirmedTicket(payload.ticket)) {
+          setConfirmedTicket(payload.ticket);
+        }
+        return;
+      }
+      if (view === 'history') {
+        setShowHistory(true);
+        setHistoryDetailsTicket(null);
+        return;
+      }
+      if (view === 'history-details') {
+        setShowHistory(false);
+        if (isObjectRecord(payload) && typeof payload.ticketId === 'string') {
+          setHistoryDetailsTicket(
+            historyTickets.find((ticket) => ticket.id === payload.ticketId) ?? null
+          );
+        }
+        return;
+      }
+
+      setShowHistory(false);
+      setConfirmedTicket(null);
+      setSelectedDoctor(null);
+      setDetailsDoctor(null);
+      setShowAuthModal(false);
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [doctors, historyTickets]);
 
   useEffect(() => {
     if (!Object.values(patientOtpCooldownUntilByPhone).some((expiresAt) => expiresAt > patientOtpCooldownNow)) {
@@ -974,6 +1078,7 @@ function DoctorBookingDirectoryContent() {
       setTrackerError('');
       setTrackerLoading(false);
       setHistoryTickets([]);
+      setHistoryDetailsTicket(null);
       setHistoryError('');
       setHistoryLoading(false);
       setShowHistory(false);
@@ -1280,25 +1385,54 @@ function DoctorBookingDirectoryContent() {
     let isMounted = true;
     let receivedAuthEvent = false;
 
+    const applyVerifiedSession = async (
+      session: Awaited<ReturnType<typeof patientSupabase.auth.getSession>>['data']['session']
+    ) => {
+      if (!session) {
+        if (isMounted) {
+          applyAuthenticatedUser(null);
+          setAuthReady(true);
+        }
+        return;
+      }
+
+      try {
+        const response = await fetch('/api/auth/session', { cache: 'no-store' });
+        const result: unknown = response.ok ? await response.json() : null;
+        if (!isObjectRecord(result) || result.role !== 'patient') {
+          const { error } = await patientSupabase.auth.signOut({ scope: 'local' });
+          if (error) console.error('Failed to clear an expired patient session:', error);
+          if (isMounted) applyAuthenticatedUser(null);
+        } else if (isMounted) {
+          applyAuthenticatedUser(session.user);
+        }
+      } catch (error) {
+        console.error('Failed to verify the patient session cookie:', error);
+        if (isMounted) {
+          applyAuthenticatedUser(null);
+          setAuthError(getErrorMessage(error, 'Could not verify your sign-in session.'));
+        }
+      } finally {
+        if (isMounted) setAuthReady(true);
+      }
+    };
+
     const { data: { subscription } } = patientSupabase.auth.onAuthStateChange((event, session) => {
       receivedAuthEvent = true;
       if (!isMounted) return;
-      if (event === 'SIGNED_IN') {
-        try {
-          window.localStorage.setItem(PATIENT_ACTIVITY_STORAGE_KEY, String(Date.now()));
-        } catch (error) {
-          console.error('Failed to persist patient session activity:', error);
-        }
+      if (authFlowInProgressRef.current) return;
+      if (event === 'SIGNED_OUT' || !session) {
+        applyAuthenticatedUser(null);
+        setAuthReady(true);
+        return;
       }
-      applyAuthenticatedUser(session?.user ?? null);
-      setAuthReady(true);
+      void applyVerifiedSession(session);
     });
 
     patientSupabase.auth.getSession().then(({ data: { session }, error }) => {
       if (error) throw error;
       if (!isMounted) return;
-      if (!receivedAuthEvent) applyAuthenticatedUser(session?.user ?? null);
-      setAuthReady(true);
+      if (!receivedAuthEvent) void applyVerifiedSession(session);
     }).catch((err: unknown) => {
       console.error('Failed to restore patient session:', err);
       if (!isMounted) return;
@@ -1334,115 +1468,6 @@ function DoctorBookingDirectoryContent() {
       isCurrentRequest = false;
     };
   }, [authReady, currentUserId, isClinicQrBooking, qrLocationRetryCount, selectedDoctor?.id]);
-
-  useEffect(() => {
-    if (!currentUser) return;
-
-    let timeoutId: number | undefined;
-    let isSigningOut = false;
-    let lastActivityAt = Date.now();
-
-    const readLastActivity = () => {
-      try {
-        const storedTimestamp = window.localStorage.getItem(PATIENT_ACTIVITY_STORAGE_KEY);
-        if (storedTimestamp) {
-          const timestamp = Number(storedTimestamp);
-          if (Number.isFinite(timestamp) && timestamp > 0) return timestamp;
-        }
-      } catch (error) {
-        console.error('Failed to read patient session activity:', error);
-      }
-      return lastActivityAt;
-    };
-
-    const recordActivity = (timestamp: number) => {
-      lastActivityAt = timestamp;
-      try {
-        window.localStorage.setItem(PATIENT_ACTIVITY_STORAGE_KEY, String(timestamp));
-      } catch (error) {
-        console.error('Failed to persist patient session activity:', error);
-      }
-    };
-
-    const expireIfIdle = async () => {
-      const remainingTime = PATIENT_IDLE_TIMEOUT_MS - (Date.now() - readLastActivity());
-      if (remainingTime > 0) {
-        scheduleExpiry();
-        return;
-      }
-      if (isSigningOut) return;
-
-      isSigningOut = true;
-      try {
-        const { error } = await patientSupabase.auth.signOut({ scope: 'local' });
-        if (error) throw error;
-        setAuthNotice('You were signed out after 30 minutes of inactivity. Sign in again to continue.');
-        setShowAuthModal(true);
-      } catch (error: unknown) {
-        console.error('Patient session timeout sign-out failed:', error);
-        setAuthError(getErrorMessage(error, 'Could not end the inactive patient session.'));
-        isSigningOut = false;
-      }
-    };
-
-    const scheduleExpiry = () => {
-      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
-      const remainingTime = PATIENT_IDLE_TIMEOUT_MS - (Date.now() - readLastActivity());
-      if (remainingTime <= 0) {
-        void expireIfIdle();
-        return;
-      }
-      timeoutId = window.setTimeout(() => {
-        void expireIfIdle();
-      }, remainingTime);
-    };
-
-    const handleActivity = () => {
-      const now = Date.now();
-      if (now - readLastActivity() >= PATIENT_IDLE_TIMEOUT_MS) {
-        void expireIfIdle();
-        return;
-      }
-      recordActivity(now);
-      scheduleExpiry();
-    };
-
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key === PATIENT_ACTIVITY_STORAGE_KEY) scheduleExpiry();
-    };
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') handleActivity();
-    };
-
-    try {
-      const storedActivity = window.localStorage.getItem(PATIENT_ACTIVITY_STORAGE_KEY);
-      const storedTimestamp = Number(storedActivity);
-      if (!storedActivity || !Number.isFinite(storedTimestamp) || storedTimestamp <= 0) {
-        recordActivity(lastActivityAt);
-      } else {
-        lastActivityAt = storedTimestamp;
-      }
-    } catch (error) {
-      console.error('Failed to initialize patient session activity:', error);
-    }
-    scheduleExpiry();
-    document.addEventListener('pointerdown', handleActivity, { passive: true });
-    document.addEventListener('keydown', handleActivity);
-    document.addEventListener('touchstart', handleActivity, { passive: true });
-    document.addEventListener('scroll', handleActivity, { passive: true });
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('storage', handleStorage);
-
-    return () => {
-      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
-      document.removeEventListener('pointerdown', handleActivity);
-      document.removeEventListener('keydown', handleActivity);
-      document.removeEventListener('touchstart', handleActivity);
-      document.removeEventListener('scroll', handleActivity);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('storage', handleStorage);
-    };
-  }, [currentUser]);
 
   const requestPatientOtp = async (
     phoneNumber: string,
@@ -1491,9 +1516,11 @@ function DoctorBookingDirectoryContent() {
   const handlePatientAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthLoading(true);
+    authFlowInProgressRef.current = true;
     setAuthError('');
     setAuthNotice('');
 
+    let accessToken: string | null = null;
     try {
       if (authTab === 'login') {
         let sessionData: Awaited<ReturnType<typeof patientSupabase.auth.setSession>>['data'];
@@ -1540,6 +1567,9 @@ function DoctorBookingDirectoryContent() {
 
         if (!sessionData.user) throw new Error('Unable to sign in. Please try again.');
         if (!sessionData.session?.access_token) throw new Error('The sign-in session was invalid.');
+        accessToken = sessionData.session.access_token;
+        const appSession = await establishAppSession(accessToken, rememberPatient);
+        if (appSession.role !== 'patient') throw new Error('This account is not authorized for patient access.');
         const restoreResponse = await fetch('/api/patient/account/restore', {
           method: 'POST',
           headers: { Authorization: `Bearer ${sessionData.session.access_token}` },
@@ -1636,6 +1666,10 @@ function DoctorBookingDirectoryContent() {
           });
           if (error) throw error;
           if (!data.user) throw new Error('Unable to sign in to the restored account.');
+          if (!data.session?.access_token) throw new Error('The restored account session was invalid.');
+          accessToken = data.session.access_token;
+          const appSession = await establishAppSession(accessToken);
+          if (appSession.role !== 'patient') throw new Error('This account is not authorized for patient access.');
           applyAuthenticatedUser(data.user);
           setPatientAccountToast('Welcome back! Your account has been restored.');
         } else {
@@ -1671,6 +1705,9 @@ function DoctorBookingDirectoryContent() {
             setAuthNotice('Account created. Check your email to confirm your account, then sign in to continue.');
             return;
           }
+          accessToken = data.session.access_token;
+          const appSession = await establishAppSession(accessToken);
+          if (appSession.role !== 'patient') throw new Error('This account is not authorized for patient access.');
           applyAuthenticatedUser(data.user);
         }
       }
@@ -1678,6 +1715,7 @@ function DoctorBookingDirectoryContent() {
       setAuthEmail('');
       setAuthIdentifier('');
       setAuthPassword('');
+      setRememberPatient(false);
       setPatientReferralCode('');
       setPatientOtp('');
       setPatientOtpSent(false);
@@ -1685,8 +1723,20 @@ function DoctorBookingDirectoryContent() {
       setPatientOtpScheduledDeletionAt(null);
       setShowAuthModal(false);
     } catch (err: unknown) {
+      if (accessToken) {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          cache: 'no-store',
+        }).catch((logoutError: unknown) => {
+          console.error('Server-side sign out after patient login failure failed:', logoutError);
+        });
+        const { error } = await patientSupabase.auth.signOut({ scope: 'local' });
+        if (error) console.error('Failed to clear the rejected patient login session:', error);
+      }
       setAuthError(getErrorMessage(err, 'Authentication failed. Please check your details.'));
     } finally {
+      authFlowInProgressRef.current = false;
       setAuthLoading(false);
     }
   };
@@ -1837,6 +1887,18 @@ function DoctorBookingDirectoryContent() {
       }
 
       const purgeDate = formatAccountPurgeDate(result.scheduled_purge_at);
+      const logoutResponse = await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${session.access_token}` },
+        cache: 'no-store',
+      });
+      if (!logoutResponse.ok) {
+        const logoutResult: unknown = await logoutResponse.json();
+        console.error(
+          'Server-side sign out after account deletion failed:',
+          isObjectRecord(logoutResult) ? logoutResult.error : logoutResult
+        );
+      }
       const { error: signOutError } = await patientSupabase.auth.signOut({ scope: 'local' });
       if (signOutError) throw signOutError;
 
@@ -1861,6 +1923,29 @@ function DoctorBookingDirectoryContent() {
     setAuthLoading(true);
     setAuthError('');
     try {
+      const { data: { session }, error: sessionError } = await patientSupabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (session?.access_token) {
+        const logoutResponse = await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${session.access_token}` },
+          cache: 'no-store',
+        }).catch((error: unknown) => {
+          console.error('Server-side patient sign out failed:', error);
+          return null;
+        });
+        if (logoutResponse && !logoutResponse.ok) {
+          const result: unknown = await logoutResponse.json();
+          console.error(
+            'Server-side patient sign out failed:',
+            isObjectRecord(result) ? result.error : result
+          );
+        }
+      } else {
+        await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' }).catch((error: unknown) => {
+          console.error('Server-side patient sign out failed:', error);
+        });
+      }
       const { error } = await patientSupabase.auth.signOut({ scope: 'local' });
       if (error) throw error;
       setShowPatientLogoutConfirmation(false);
@@ -1868,6 +1953,7 @@ function DoctorBookingDirectoryContent() {
       setConfirmedTicket(null);
       setActiveTab('DIRECTORY');
       setShowHistory(false);
+      router.replace('/login?reason=expired');
     } catch (err: unknown) {
       console.error('Patient sign-out failed:', err);
       setAuthError(getErrorMessage(err, 'Could not sign out. Please try again.'));
@@ -1878,6 +1964,7 @@ function DoctorBookingDirectoryContent() {
 
   const handleOpenHistory = async () => {
     setShowProfileMenu(false);
+    pushPortalHistoryView('history');
     setShowHistory(true);
     setHistoryLoading(true);
     setHistoryError('');
@@ -1893,14 +1980,14 @@ function DoctorBookingDirectoryContent() {
       const cleanUserPhone = typeof userPhone === 'string' ? userPhone.replace(/\D/g, '') : '';
       const accountHistoryRequest = patientSupabase
         .from('tickets')
-        .select('id, token_number, token_code, booking_date, patient_name, status, created_at, doctor_id')
+        .select('id, token_number, token_code, booking_date, patient_name, status, created_at, doctor_id, phone_number, booking_fee_paid, slot_id')
         .eq('patient_user_id', currentUser.id)
         .order('created_at', { ascending: false })
         .limit(25);
       const phoneHistoryRequest = cleanUserPhone.length >= 10
         ? patientSupabase
           .from('tickets')
-        .select('id, token_number, token_code, booking_date, patient_name, status, created_at, doctor_id')
+        .select('id, token_number, token_code, booking_date, patient_name, status, created_at, doctor_id, phone_number, booking_fee_paid, slot_id')
           .eq('phone_number', cleanUserPhone)
           .order('created_at', { ascending: false })
           .limit(25)
@@ -2672,6 +2759,7 @@ function DoctorBookingDirectoryContent() {
   }, [doctors, searchQuery, urlClinicId]);
 
   const openDoctorDetails = (doctor: DoctorDirectoryItem) => {
+    pushPortalHistoryView('doctor-details', { doctorId: doctor.id });
     setDetailsDoctor(doctor);
     setSelectedDoctor(null);
     setSelectedSlotId(getPreferredDoctorSlot(doctor.slots)?.id || '');
@@ -2680,11 +2768,14 @@ function DoctorBookingDirectoryContent() {
   };
 
   const closeDoctorModal = () => {
-    setSelectedDoctor(null);
-    setDetailsDoctor(null);
-    setSelectedSlotId('');
-    setErrorMsg('');
-    bookingProfileSourceDoctorRef.current = null;
+    const close = () => {
+      setSelectedDoctor(null);
+      setDetailsDoctor(null);
+      setSelectedSlotId('');
+      setErrorMsg('');
+      bookingProfileSourceDoctorRef.current = null;
+    };
+    closePortalHistoryView('booking', () => closePortalHistoryView('doctor-details', close));
   };
 
   // 4. Quick Booking Submission
@@ -2888,7 +2979,7 @@ function DoctorBookingDirectoryContent() {
       }
 
       if (patientAccountProfileUserIdRef.current !== currentUser.id) return;
-      setConfirmedTicket({
+      const receiptTicket: ConfirmedTicket = {
         id: ticketData.id,
         patient_user_id: currentUser.id,
         patient_name: ticketData.patient_name,
@@ -2906,7 +2997,12 @@ function DoctorBookingDirectoryContent() {
         slot_end_time: selectedSlot.end_time,
         doctor_id: selectedDoctor.id,
         slot_id: selectedSlot.id,
+      };
+      pushPortalHistoryView('receipt', {
+        ticket: receiptTicket,
+        doctorId: selectedDoctor.id,
       });
+      setConfirmedTicket(receiptTicket);
       setRemainingSelfServiceBookingsPerDay((remaining) =>
         remaining === null ? null : Math.max(0, remaining - 1)
       );
@@ -2914,7 +3010,6 @@ function DoctorBookingDirectoryContent() {
       setIsSharedTicketViewer(false);
       setSharedTrackingCredential(null);
       setCopyTrackingLinkMessage('');
-      setSelectedSlotId('');
       setDetailsDoctor(null);
       bookingProfileSourceDoctorRef.current = null;
 
@@ -4148,12 +4243,14 @@ function DoctorBookingDirectoryContent() {
                 <button
                   type="button"
                   onClick={() => {
-                    setConfirmedTicket(null);
-                    if (isSharedTicketViewer) {
-                      setIsSharedTicketViewer(false);
-                      setSharedTrackingCredential(null);
-                      setActiveTab('DIRECTORY');
-                    }
+                    closePortalHistoryView('receipt', () => {
+                      setConfirmedTicket(null);
+                      if (isSharedTicketViewer) {
+                        setIsSharedTicketViewer(false);
+                        setSharedTrackingCredential(null);
+                        setActiveTab('DIRECTORY');
+                      }
+                    });
                   }}
                   className={`w-full py-2.5 text-center text-xs font-bold rounded-xl transition-colors cursor-pointer ${
                     confirmedTicket.status === 'waiting' ? 'col-span-2 justify-self-center' : ''
@@ -4373,6 +4470,8 @@ function DoctorBookingDirectoryContent() {
                       <button
                         type="button"
                         onClick={() => {
+                          pushPortalHistoryView('tracker');
+                          pushPortalHistoryView('receipt', { ticket });
                           setConfirmedTicket(ticket);
                           setIsSharedTicketViewer(false);
                           setSharedTrackingCredential(null);
@@ -4435,12 +4534,6 @@ function DoctorBookingDirectoryContent() {
         {/* VIEW 3: DOCTOR DIRECTORY LIST */}
         {activeTab === 'DIRECTORY' && !confirmedTicket && (
           <div>
-            <div className="mb-4">
-              <h2 className="text-sm font-black text-slate-500 uppercase tracking-wider">
-                Available Doctors ({filteredDoctors.length})
-              </h2>
-            </div>
-
             {queueRefreshFailed && (
               <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800" role="status">
                 Live doctor card data could not be refreshed. Retrying automatically.
@@ -4849,6 +4942,7 @@ function DoctorBookingDirectoryContent() {
                       setDailyBookingStatusLoading(isValidIndianMobileNumber(profileDetails.phone));
                       bookingProfileSourceDoctorRef.current = detailsDoctor.id;
                     }
+                    pushPortalHistoryView('booking', { doctorId: detailsDoctor.id });
                     setSelectedDoctor(detailsDoctor);
                     setQrLocationStatus('idle');
                     setErrorMsg('');
@@ -4880,7 +4974,7 @@ function DoctorBookingDirectoryContent() {
               </div>
               <button
                 type="button"
-                onClick={() => setShowHistory(false)}
+                onClick={() => closePortalHistoryView('history', () => setShowHistory(false))}
                 className="flex h-8 w-8 items-center justify-center rounded-xl text-lg font-bold text-slate-400 transition-colors hover:bg-white hover:text-slate-700 cursor-pointer"
                 aria-label="Close booking history"
               >
@@ -4920,7 +5014,16 @@ function DoctorBookingDirectoryContent() {
                             : 'bg-blue-50 text-blue-700';
 
                     return (
-                      <div key={ticket.id} className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
+                      <button
+                        type="button"
+                        key={ticket.id}
+                        onClick={() => {
+                          pushPortalHistoryView('history-details', { ticketId: ticket.id });
+                          setShowHistory(false);
+                          setHistoryDetailsTicket(ticket);
+                        }}
+                        className="flex w-full items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-3.5 text-left shadow-sm transition hover:border-blue-300"
+                      >
                         <div className="flex min-w-0 items-center gap-3">
                           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-sm font-black text-blue-700">
                             {ticket.token_code}
@@ -4935,13 +5038,95 @@ function DoctorBookingDirectoryContent() {
                         <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-extrabold capitalize ${statusClass}`}>
                           {statusLabel}
                         </span>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {historyDetailsTicket && currentUser && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4" role="presentation">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="booking-details-title"
+            className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-blue-600">Booking History</p>
+                <h2 id="booking-details-title" className="mt-1 text-xl font-black text-slate-900">Booking Details</h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Back to booking history"
+                onClick={() => closePortalHistoryView('history-details', () => {
+                  setHistoryDetailsTicket(null);
+                  setShowHistory(true);
+                })}
+                className="rounded-xl px-3 py-2 text-sm font-semibold text-slate-500 hover:bg-slate-100"
+              >
+                Back
+              </button>
+            </div>
+            <dl className="mt-5 space-y-3 rounded-2xl bg-slate-50 p-4 text-sm">
+              <div className="flex justify-between gap-4">
+                <dt className="text-slate-500">Token</dt>
+                <dd className="font-bold text-slate-900">{historyDetailsTicket.token_code}</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-slate-500">Doctor</dt>
+                <dd className="text-right font-semibold text-slate-900">
+                  {doctors.find((doctor) => doctor.id === historyDetailsTicket.doctor_id)?.name || 'Doctor consultation'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-slate-500">Date</dt>
+                <dd className="font-semibold text-slate-900">{historyDetailsTicket.booking_date}</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-slate-500">Status</dt>
+                <dd className="font-semibold capitalize text-slate-900">{historyDetailsTicket.status.replaceAll('-', ' ')}</dd>
+              </div>
+            </dl>
+            <button
+              type="button"
+              onClick={() => {
+                const doctor = doctors.find((item) => item.id === historyDetailsTicket.doctor_id);
+                const slot = doctor?.slots.find((item) => item.id === historyDetailsTicket.slot_id);
+                const ticket: ConfirmedTicket = {
+                  id: historyDetailsTicket.id,
+                  patient_user_id: currentUser.id,
+                  token_number: historyDetailsTicket.token_number,
+                  token_code: historyDetailsTicket.token_code,
+                  booking_date: historyDetailsTicket.booking_date,
+                  slot_name: slot?.slot_name || 'OPD',
+                  slot_start_time: slot?.start_time || '',
+                  slot_end_time: slot?.end_time || '',
+                  patient_name: historyDetailsTicket.patient_name,
+                  phone: historyDetailsTicket.phone_number || '',
+                  doctor_name: doctor?.name || 'Doctor consultation',
+                  clinic_name: doctor?.clinic_name || 'Clinic',
+                  room_number: doctor?.room_number || 'Room 1',
+                  booking_amount: Number(historyDetailsTicket.booking_fee_paid || 0),
+                  status: historyDetailsTicket.status,
+                  created_at: historyDetailsTicket.created_at,
+                  doctor_id: historyDetailsTicket.doctor_id || undefined,
+                  slot_id: historyDetailsTicket.slot_id || undefined,
+                };
+                pushPortalHistoryView('receipt', { ticket });
+                setConfirmedTicket(ticket);
+                setHistoryDetailsTicket(null);
+              }}
+              className="mt-5 min-h-11 w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white hover:bg-blue-700"
+            >
+              View Receipt / Slip
+            </button>
+          </section>
         </div>
       )}
 
@@ -5249,6 +5434,7 @@ function DoctorBookingDirectoryContent() {
                   setShowAuthModal(false);
                   setSelectedDoctor(null);
                   setAuthPassword('');
+                  setRememberPatient(false);
                   setAuthError('');
                   setAuthNotice('');
                   setShowPatientResetForm(false);
@@ -5286,6 +5472,7 @@ function DoctorBookingDirectoryContent() {
                 type="button"
                 onClick={() => {
                   setAuthTab('register');
+                  setRememberPatient(false);
                   setShowPatientResetForm(false);
                   setPatientOtp('');
                   setPatientOtpSent(false);
@@ -5525,6 +5712,18 @@ function DoctorBookingDirectoryContent() {
                   <p className="mt-1 text-[10px] leading-4 text-slate-500">{PASSWORD_REQUIREMENT}</p>
                 )}
               </div>}
+
+              {!showPatientResetForm && authTab === 'login' && !patientOtpSent && (
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={rememberPatient}
+                    onChange={(event) => setRememberPatient(event.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  Remember me for up to 14 days
+                </label>
+              )}
 
               {showPatientResetForm && patientOtpSent && (
                 <div>

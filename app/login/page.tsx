@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase/client';
+import { establishAppSession } from '@/lib/auth-session-client';
 import { getErrorMessage } from '@/lib/error-message';
 import {
   isValidIndianMobileNumber,
@@ -46,8 +47,17 @@ export default function LoginPage() {
     ? MOBILE_NUMBER_ERROR_MESSAGE
     : '';
 
-  const completeLogin = async (userId: string, userEmail: string) => {
-    // Fetch the clinic associated with this owner.
+  const completeLogin = async (userId: string, userEmail: string, accessToken: string) => {
+    const appSession = await establishAppSession(accessToken);
+    if (appSession.role === 'admin') {
+      router.replace('/admin');
+      return;
+    }
+    if (appSession.role === 'patient') {
+      router.replace('/book');
+      return;
+    }
+
     const { data: clinic, error: clinicError } = await supabase
       .from('clinics')
       .select('id, name, type')
@@ -93,11 +103,11 @@ export default function LoginPage() {
     }
 
     if (targetDoctorId) {
-      router.push(`/reception?doctor_id=${targetDoctorId}`);
+      router.replace(`/reception?doctor_id=${targetDoctorId}`);
       return;
     }
 
-    router.push('/reception');
+    router.replace('/reception');
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -105,6 +115,7 @@ export default function LoginPage() {
     setLoading(true);
     setErrorMsg('');
 
+    let accessToken: string | null = null;
     try {
       let userId: string;
       let userEmail: string;
@@ -116,6 +127,8 @@ export default function LoginPage() {
         });
         if (authError) throw authError;
         if (!authData.user) throw new Error('User not found.');
+        if (!authData.session?.access_token) throw new Error('Sign-in did not create an active session.');
+        accessToken = authData.session.access_token;
         userId = authData.user.id;
         userEmail = authData.user.email?.toLowerCase() || '';
       } else if (isMobile) {
@@ -149,6 +162,8 @@ export default function LoginPage() {
         });
         if (sessionError) throw sessionError;
         if (!sessionData.user) throw new Error('User not found.');
+        if (!sessionData.session?.access_token) throw new Error('The sign-in session was invalid.');
+        accessToken = sessionData.session.access_token;
         userId = sessionData.user.id;
         userEmail = sessionData.user.email?.toLowerCase() || '';
       } else {
@@ -157,9 +172,20 @@ export default function LoginPage() {
           : 'Enter a valid email address or 10-digit mobile number.');
       }
 
-      await completeLogin(userId, userEmail);
+      await completeLogin(userId, userEmail, accessToken);
     } catch (err: unknown) {
       console.error('Login error:', err);
+      if (accessToken) {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          cache: 'no-store',
+        }).catch((logoutError: unknown) => {
+          console.error('Server-side sign out after clinic login failure failed:', logoutError);
+        });
+        const { error: signOutError } = await supabase.auth.signOut({ scope: 'local' });
+        if (signOutError) console.error('Failed to clear the rejected login session:', signOutError);
+      }
       const message = getErrorMessage(err, 'Failed to authenticate. Please try again.');
       setErrorMsg(
         message.toLowerCase().includes('invalid login credentials')
@@ -387,6 +413,11 @@ export default function LoginPage() {
                 >
                   Register Clinic / Hospital →
                 </Link>
+              </p>
+              <p className="mt-3 text-xs text-slate-500">
+                Patient portal: <Link href="/book" className="font-semibold text-blue-600 hover:underline">sign in here</Link>
+                {' · '}
+                Admin: <Link href="/admin" className="font-semibold text-blue-600 hover:underline">admin sign in</Link>
               </p>
             </div>
           </div>

@@ -520,7 +520,7 @@ export default function ReceptionDeskPage() {
         const { data: { session }, error: sessionError } = await supabase.auth.getSession();
         if (sessionError) throw sessionError;
         if (!session) {
-          router.replace('/login');
+          router.replace('/login?reason=expired');
           return;
         }
 
@@ -1486,11 +1486,41 @@ export default function ReceptionDeskPage() {
   const confirmLogout = async () => {
     setShowLogoutModal(false);
     try {
-      await supabase.auth.signOut();
-      router.push('/login');
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) console.error('Unable to read the reception session during sign out:', sessionError);
+      if (session?.access_token) {
+        const logoutResponse = await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${session.access_token}` },
+          cache: 'no-store',
+        }).catch((error: unknown) => {
+          console.error('Server-side reception sign out failed:', error);
+          return null;
+        });
+        if (logoutResponse && !logoutResponse.ok) {
+          const result: unknown = await logoutResponse.json();
+          console.error(
+            typeof result === 'object'
+            && result !== null
+            && 'error' in result
+            && typeof result.error === 'string'
+              ? result.error
+              : 'Server-side sign out failed.'
+          );
+        }
+      } else {
+        await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' }).catch((error: unknown) => {
+          console.error('Server-side reception sign out failed:', error);
+        });
+      }
+      const { error } = await supabase.auth.signOut({ scope: 'local' });
+      if (error) throw error;
+      router.replace('/login?reason=expired');
     } catch (err) {
       console.error('Logout error:', err);
-      router.push('/login');
+      const { error } = await supabase.auth.signOut({ scope: 'local' });
+      if (error) console.error('Failed to clear the local reception session:', error);
+      router.replace('/login?reason=expired');
     }
   };
 

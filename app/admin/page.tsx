@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import type { Session } from '@supabase/supabase-js';
 import {
   Activity,
@@ -29,6 +30,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
+import { establishAppSession } from '@/lib/auth-session-client';
 import PasswordInput from '@/app/components/PasswordInput';
 import SuccessToast from '@/app/components/SuccessToast';
 import {
@@ -122,6 +124,7 @@ function statusLabel(status: string) {
 }
 
 export default function AdminPage() {
+  const router = useRouter();
   const [session, setSession] = useState<Session | null>(null);
   const [adminAuthorized, setAdminAuthorized] = useState(false);
   const [loadingSession, setLoadingSession] = useState(true);
@@ -205,6 +208,16 @@ export default function AdminPage() {
     let active = true;
     async function restoreSession() {
       try {
+        const statusResponse = await fetch('/api/auth/session', { cache: 'no-store' });
+        if (!statusResponse.ok) return;
+        const status: unknown = await statusResponse.json();
+        if (
+          typeof status !== 'object'
+          || status === null
+          || !('role' in status)
+          || status.role !== 'admin'
+        ) return;
+
         const { data, error } = await supabase.auth.getSession();
         if (error) throw error;
         if (!active) return;
@@ -235,13 +248,30 @@ export default function AdminPage() {
     event.preventDefault();
     setErrorMessage('');
     setLoadingView(true);
+    let accessToken: string | null = null;
     try {
       const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
       if (error) throw error;
       if (!data.session) throw new Error('Sign-in did not create an active session.');
+      accessToken = data.session.access_token;
+      const appSession = await establishAppSession(accessToken);
+      if (appSession.role !== 'admin') {
+        throw new Error('This account is not authorized for admin access.');
+      }
       setSession(data.session);
       await loadView('overview', data.session.access_token);
     } catch (error) {
+      if (accessToken) {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          cache: 'no-store',
+        }).catch((logoutError: unknown) => {
+          console.error('Server-side sign out after admin login failure failed:', logoutError);
+        });
+      }
+      const { error: signOutError } = await supabase.auth.signOut({ scope: 'local' });
+      if (signOutError) console.error('Failed to clear the rejected admin login session:', signOutError);
       setErrorMessage(error instanceof Error ? error.message : 'Unable to sign in.');
     } finally {
       setLoadingView(false);
@@ -250,11 +280,33 @@ export default function AdminPage() {
 
   async function handleLogout() {
     setShowAdminProfileMenu(false);
-    const { error } = await supabase.auth.signOut();
-    if (error) {
-      setErrorMessage(error.message);
-      return;
+    const accessToken = session?.access_token;
+    let logoutMessage = '';
+    if (accessToken) {
+      try {
+        const response = await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          cache: 'no-store',
+        });
+        if (!response.ok) {
+          const result: unknown = await response.json();
+          logoutMessage = typeof result === 'object'
+            && result !== null
+            && 'error' in result
+            && typeof result.error === 'string'
+            ? result.error
+            : 'Server-side sign out failed.';
+        }
+      } catch (error) {
+        logoutMessage = error instanceof Error ? error.message : 'Server-side sign out failed.';
+      }
+    } else {
+      await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' }).catch((error: unknown) => {
+        logoutMessage = error instanceof Error ? error.message : 'Server-side sign out failed.';
+      });
     }
+    const { error } = await supabase.auth.signOut({ scope: 'local' });
     setSession(null);
     setAdminAuthorized(false);
     setOverview(null);
@@ -262,8 +314,9 @@ export default function AdminPage() {
     setPatients([]);
     setAudit([]);
     setAccountToDelete(null);
-    setErrorMessage('');
+    setErrorMessage(logoutMessage || error?.message || '');
     setSuccessMessage('');
+    router.replace('/login?reason=expired');
   }
 
   async function updateDirectoryListing(entity: DirectoryEntity, id: string, listed: boolean) {
