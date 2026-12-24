@@ -1,4 +1,4 @@
-import { getClinicDayRange } from '@/lib/clinic-day';
+import { getClinicDateString, getClinicDayRange } from '@/lib/clinic-day';
 import { authenticateAdminRequest, isAdminAuthFailure } from '@/lib/server/admin-auth';
 import { normalizeIndianMobile } from '@/lib/server/whatsapp-otp';
 
@@ -18,11 +18,28 @@ export async function GET(request: Request) {
   try {
     if (view === 'overview') {
       const { start, end } = getClinicDayRange();
-      const [clinics, doctors, patients, lifetimeTokens, bookingsToday, waitingToday, completedToday, recentActivity] = await Promise.all([
+      const clinicDate = getClinicDateString();
+      const [
+        clinics,
+        doctors,
+        patients,
+        lifetimeTokens,
+        lifetimeExpiredTokens,
+        lifetimeCancelledTokens,
+        bookingsToday,
+        waitingToday,
+        completedToday,
+        recentActivity,
+      ] = await Promise.all([
         auth.admin.from('clinics').select('id', { count: 'exact', head: true }),
         auth.admin.from('doctors').select('id', { count: 'exact', head: true }),
         auth.admin.from('patients').select('id', { count: 'exact', head: true }),
         auth.admin.from('tickets').select('id', { count: 'exact', head: true }),
+        auth.admin
+          .from('tickets')
+          .select('id', { count: 'exact', head: true })
+          .or(`status.eq.expired,and(booking_date.lt.${clinicDate},status.in.(waiting,skipped))`),
+        auth.admin.from('tickets').select('id', { count: 'exact', head: true }).eq('status', 'cancelled'),
         auth.admin.from('tickets').select('id', { count: 'exact', head: true }).gte('created_at', start).lt('created_at', end),
         auth.admin.from('tickets').select('id', { count: 'exact', head: true }).eq('status', 'waiting').gte('created_at', start).lt('created_at', end),
         auth.admin.from('tickets').select('id', { count: 'exact', head: true }).eq('status', 'completed').gte('created_at', start).lt('created_at', end),
@@ -38,6 +55,8 @@ export async function GET(request: Request) {
         ['Doctor count', doctors.error],
         ['Patient count', patients.error],
         ['Lifetime token count', lifetimeTokens.error],
+        ['Lifetime expired token count', lifetimeExpiredTokens.error],
+        ['Lifetime cancelled token count', lifetimeCancelledTokens.error],
         ['Today booking count', bookingsToday.error],
         ['Today waiting count', waitingToday.error],
         ['Today completed count', completedToday.error],
@@ -55,6 +74,8 @@ export async function GET(request: Request) {
           doctors: doctors.count || 0,
           patients: patients.count || 0,
           lifetimeTokens: lifetimeTokens.count || 0,
+          lifetimeExpiredTokens: lifetimeExpiredTokens.count || 0,
+          lifetimeCancelledTokens: lifetimeCancelledTokens.count || 0,
           bookingsToday: bookingsToday.count || 0,
           waitingToday: waitingToday.count || 0,
           completedToday: completedToday.count || 0,

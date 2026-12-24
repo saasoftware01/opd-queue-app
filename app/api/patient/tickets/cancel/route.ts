@@ -42,7 +42,16 @@ export async function POST(request: Request) {
 
   switch (data.result) {
     case 'cancelled':
-      return Response.json({ result: 'cancelled' });
+      if (typeof data.free_token_credited !== 'boolean') {
+        console.error('Patient ticket cancellation returned no wallet credit status:', data);
+        return Response.json({
+          error: 'Paid cancellation wallet-credit support is not installed in Supabase. Apply migration 20261223000200_credit_paid_ticket_cancellations.sql.',
+        }, { status: 503 });
+      }
+      return Response.json({
+        result: 'cancelled',
+        free_token_credited: data.free_token_credited,
+      });
     case 'cutoff':
       return Response.json({ error: PATIENT_CANCELLATION_CUTOFF_MESSAGE }, { status: 409 });
     case 'not_found':

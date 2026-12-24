@@ -27,12 +27,14 @@ import {
   Stethoscope,
   Ticket,
   Users,
+  XCircle,
   UserRound,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
 import { establishAppSession } from '@/lib/auth-session-client';
 import PasswordInput from '@/app/components/PasswordInput';
 import SuccessToast from '@/app/components/SuccessToast';
+import LogoutConfirmModal from '@/app/components/LogoutConfirmModal';
 import {
   MAX_SELF_SERVICE_BOOKINGS_PER_DAY,
   MIN_SELF_SERVICE_BOOKINGS_PER_DAY,
@@ -100,6 +102,8 @@ interface AdminOverview {
   doctors: number;
   patients: number;
   lifetimeTokens: number;
+  lifetimeExpiredTokens: number;
+  lifetimeCancelledTokens: number;
   bookingsToday: number;
   waitingToday: number;
   completedToday: number;
@@ -129,6 +133,8 @@ export default function AdminPage() {
   const [adminAuthorized, setAdminAuthorized] = useState(false);
   const [loadingSession, setLoadingSession] = useState(true);
   const [showAdminProfileMenu, setShowAdminProfileMenu] = useState(false);
+  const [showLogoutConfirmation, setShowLogoutConfirmation] = useState(false);
+  const [logoutLoading, setLogoutLoading] = useState(false);
   const adminProfileRef = useRef<HTMLDivElement>(null);
   const [loadingView, setLoadingView] = useState(false);
   const [activeView, setActiveView] = useState<AdminView>('overview');
@@ -142,6 +148,7 @@ export default function AdminPage() {
   const [patients, setPatients] = useState<AdminPatient[]>([]);
   const [audit, setAudit] = useState<AdminAuditRecord[]>([]);
   const [clinicFilter, setClinicFilter] = useState('');
+  const [patientFilter, setPatientFilter] = useState('');
   const [pendingUpdate, setPendingUpdate] = useState('');
   const [accountToDelete, setAccountToDelete] = useState<AccountToDelete | null>(null);
   const [deletingAccount, setDeletingAccount] = useState(false);
@@ -181,6 +188,8 @@ export default function AdminPage() {
         if (response.status === 401 || response.status === 403) {
           setAdminAuthorized(false);
           setSession(null);
+          setErrorMessage('');
+          return;
         }
         throw new Error(result.error || 'Unable to load admin data.');
       }
@@ -241,8 +250,18 @@ export default function AdminPage() {
     return clinics.filter((clinic) =>
       [clinic.name, clinic.city || '', clinic.address || '', clinic.type || '']
         .some((value) => value.toLocaleLowerCase('en-IN').includes(query))
+      || clinic.doctors.some((doctor) => doctor.name.toLocaleLowerCase('en-IN').includes(query))
     );
   }, [clinics, clinicFilter]);
+
+  const visiblePatients = useMemo(() => {
+    const query = patientFilter.trim().toLocaleLowerCase('en-IN');
+    if (!query) return patients;
+    return patients.filter((patient) =>
+      [patient.full_name || '', patient.phone || '', patient.email || '']
+        .some((value) => value.toLocaleLowerCase('en-IN').includes(query))
+    );
+  }, [patients, patientFilter]);
 
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -278,8 +297,13 @@ export default function AdminPage() {
     }
   }
 
-  async function handleLogout() {
+  function handleLogout() {
     setShowAdminProfileMenu(false);
+    setShowLogoutConfirmation(true);
+  }
+
+  async function confirmLogout() {
+    setLogoutLoading(true);
     const accessToken = session?.access_token;
     let logoutMessage = '';
     if (accessToken) {
@@ -583,6 +607,20 @@ export default function AdminPage() {
                   icon={Ticket}
                   description="All recorded tickets, every status"
                 />
+                <MetricCard
+                  label="Lifetime expired"
+                  value={overview?.lifetimeExpiredTokens}
+                  icon={Clock3}
+                  description="Missed or unserviced past slots"
+                  iconClassName="bg-amber-50 text-amber-600"
+                />
+                <MetricCard
+                  label="Lifetime cancelled"
+                  value={overview?.lifetimeCancelledTokens}
+                  icon={XCircle}
+                  description="Cancelled by patients or clinics"
+                  iconClassName="bg-rose-50 text-rose-600"
+                />
                 <MetricCard label="Waiting today" value={overview?.waitingToday} icon={Clock3} />
                 <MetricCard label="Completed today" value={overview?.completedToday} icon={CheckCircle2} />
               </div>
@@ -625,7 +663,7 @@ export default function AdminPage() {
                     type="search"
                     value={clinicFilter}
                     onChange={(event) => setClinicFilter(event.target.value)}
-                    placeholder="Search clinics or cities"
+                    placeholder="Search clinics, cities, or doctors"
                     className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-400"
                   />
                 </label>
@@ -717,17 +755,29 @@ export default function AdminPage() {
 
           {activeView === 'patients' && (
             <div className="space-y-5">
-              <div>
-                <p className="text-sm font-semibold text-blue-700">Account management</p>
-                <h2 className="mt-1 text-2xl font-bold tracking-tight">Patient accounts</h2>
-                <p className="mt-1 text-sm text-slate-500">Manage registered patient accounts and their associated records.</p>
+              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+                <div>
+                  <p className="text-sm font-semibold text-blue-700">Account management</p>
+                  <h2 className="mt-1 text-2xl font-bold tracking-tight">Patient accounts</h2>
+                  <p className="mt-1 text-sm text-slate-500">Manage registered patient accounts and their associated records.</p>
+                </div>
+                <label className="relative block w-full sm:max-w-xs">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="search"
+                    value={patientFilter}
+                    onChange={(event) => setPatientFilter(event.target.value)}
+                    placeholder="Search patients by name, phone, or email"
+                    className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-9 pr-3 text-sm outline-none focus:border-blue-400"
+                  />
+                </label>
               </div>
-              {patients.length === 0 ? (
-                <EmptyState message="No patient accounts found." />
+              {visiblePatients.length === 0 ? (
+                <EmptyState message={patients.length ? 'No patients match your search.' : 'No patient accounts found.'} />
               ) : (
                 <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                   <ul className="divide-y divide-slate-100">
-                    {patients.map((patient) => (
+                    {visiblePatients.map((patient) => (
                       <li key={patient.id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
                         <div className="min-w-0">
                           <p className="font-semibold text-slate-900">{patient.full_name || 'Unnamed patient'}</p>
@@ -826,6 +876,12 @@ export default function AdminPage() {
           </section>
         </div>
       )}
+      <LogoutConfirmModal
+        open={showLogoutConfirmation}
+        onCancel={() => setShowLogoutConfirmation(false)}
+        onConfirm={confirmLogout}
+        loading={logoutLoading}
+      />
     </main>
   );
 }
@@ -1233,17 +1289,19 @@ function MetricCard({
   value,
   icon: Icon,
   description,
+  iconClassName = 'bg-blue-50 text-blue-600',
 }: {
   label: string;
   value: number | undefined;
   icon: typeof LayoutDashboard;
   description?: string;
+  iconClassName?: string;
 }) {
   return (
     <article className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
       <div className="flex items-center justify-between gap-2">
         <p className="min-w-0 text-xs font-medium text-slate-500 sm:text-sm">{label}</p>
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600"><Icon className="h-4 w-4" /></span>
+        <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${iconClassName}`}><Icon className="h-4 w-4" /></span>
       </div>
       <p className="mt-3 text-2xl font-bold tracking-tight sm:mt-4 sm:text-3xl">{value === undefined ? '—' : value.toLocaleString('en-IN')}</p>
       {description && <p className="mt-1 text-xs text-slate-400">{description}</p>}

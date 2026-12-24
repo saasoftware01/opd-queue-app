@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Clock3, LoaderCircle, LogOut, RefreshCw } from 'lucide-react';
 import type { SessionRole } from '@/lib/server/auth-session';
+import LogoutConfirmModal from '@/app/components/LogoutConfirmModal';
 
 interface SessionSnapshot {
   role: SessionRole;
@@ -138,46 +139,13 @@ function RootBackLogoutGuard({
     return () => window.removeEventListener('popstate', handleRootBack);
   }, [role]);
 
-  if (!confirmationOpen) return null;
-
   return (
-    <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm">
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="root-back-logout-title"
-        className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
-      >
-        <div className="flex items-start gap-3">
-          <LogOut className="mt-0.5 h-5 w-5 shrink-0 text-blue-600" />
-          <div>
-            <h2 id="root-back-logout-title" className="font-bold text-slate-900">Log out?</h2>
-            <p className="mt-2 text-sm leading-6 text-slate-600">
-              Do you want to log out? You will need to sign in again to access your session.
-            </p>
-          </div>
-        </div>
-        <div className="mt-6 flex justify-end gap-3">
-          <button
-            type="button"
-            onClick={() => setConfirmationOpen(false)}
-            disabled={loggingOut}
-            className="min-h-10 rounded-xl border border-slate-300 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={onConfirmLogout}
-            disabled={loggingOut}
-            className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
-          >
-            {loggingOut && <LoaderCircle className="h-4 w-4 animate-spin" />}
-            Log Out
-          </button>
-        </div>
-      </section>
-    </div>
+    <LogoutConfirmModal
+      open={confirmationOpen}
+      onCancel={() => setConfirmationOpen(false)}
+      onConfirm={onConfirmLogout}
+      loading={loggingOut}
+    />
   );
 }
 
