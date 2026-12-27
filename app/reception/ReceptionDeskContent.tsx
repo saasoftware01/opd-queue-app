@@ -510,6 +510,57 @@ export default function ReceptionDeskPage() {
   // Print Slip State
   const [selectedTicketForPrint, setSelectedTicketForPrint] = useState<QueueTicket | null>(null);
 
+  useEffect(() => {
+    const handleBackDismiss = () => {
+      const dialogs = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')
+      ).filter((dialog) => dialog.dataset.rootBackLogout !== 'true');
+      const topDialog = dialogs[dialogs.length - 1];
+      const label = topDialog?.getAttribute('aria-labelledby');
+
+      switch (label) {
+        case 'edit-history-title':
+          setHistoryEditTicket(null);
+          break;
+        case 'complete-consultation-title':
+          setShowCompleteModal(false);
+          break;
+        case 'walkin-registration-title':
+          setShowWalkinModal(false);
+          break;
+        case 'clinic-settings-title':
+          setShowClinicSettingsModal(false);
+          break;
+        case 'clinic-qr-title':
+          setShowClinicQrModal(false);
+          break;
+        case 'reactivate-ticket-title':
+          setTicketToReactivate(null);
+          break;
+        case 'edit-doctor-title':
+          setShowDoctorEdit(false);
+          setDoctorEditError('');
+          break;
+        case 'quick-token-confirmation-title':
+          setShowQuickTokenModal(false);
+          break;
+        case 'pause-opd-title':
+          setShowPauseModal(false);
+          break;
+        case 'token-slip-title':
+          setSelectedTicketForPrint(null);
+          break;
+        default:
+          if (topDialog?.dataset.logoutConfirmation === 'true') {
+            setShowLogoutModal(false);
+          }
+      }
+    };
+
+    window.addEventListener('mediqueue:back', handleBackDismiss);
+    return () => window.removeEventListener('mediqueue:back', handleBackDismiss);
+  }, []);
+
   // Determine if operating in Solo Clinic mode (1 doctor or URL-pinned doctor)
   const isSoloClinicMode = !!urlDoctorId || doctors.length === 1;
 
@@ -1521,12 +1572,12 @@ export default function ReceptionDeskPage() {
       }
       const { error } = await supabase.auth.signOut({ scope: 'local' });
       if (error) throw error;
-      router.replace('/login?reason=expired');
+      router.replace('/login');
     } catch (err) {
       console.error('Logout error:', err);
       const { error } = await supabase.auth.signOut({ scope: 'local' });
       if (error) console.error('Failed to clear the local reception session:', error);
-      router.replace('/login?reason=expired');
+      router.replace('/login');
     }
   };
 
@@ -2860,11 +2911,16 @@ export default function ReceptionDeskPage() {
 
       {/* MODAL: + Add Walk-in (Counter Offline Registration) */}
       {showWalkinModal && (
-        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+        <div
+          className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="walkin-registration-title"
+        >
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
             <div className="flex justify-between items-center mb-4 pb-3 border-b border-slate-100">
               <div>
-                <h3 className="text-lg font-black text-slate-900">Counter Walk-In Registration</h3>
+                <h3 id="walkin-registration-title" className="text-lg font-black text-slate-900">Counter Walk-In Registration</h3>
                 <p className="text-xs text-slate-500">
                   {currentSlot
                     ? `Assigning ${currentSlot.slot_name} Shift token for ${currentDoctor?.name || 'this doctor'}`
@@ -3071,9 +3127,14 @@ export default function ReceptionDeskPage() {
 
       {/* MODAL: Printable Token Slip */}
       {selectedTicketForPrint && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+        <div
+          className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="token-slip-title"
+        >
           <div className="bg-white rounded-2xl max-w-xs w-full p-6 shadow-2xl border border-slate-200 text-center">
-            <h4 className="text-xs uppercase font-extrabold text-slate-400 tracking-widest">
+            <h4 id="token-slip-title" className="text-xs uppercase font-extrabold text-slate-400 tracking-widest">
               {currentDoctor?.clinic_name || 'OPD Token Slip'}
             </h4>
             <div className="my-4 p-4 bg-slate-50 rounded-xl border border-dashed border-slate-300">
@@ -3719,11 +3780,16 @@ export default function ReceptionDeskPage() {
 
       {/* MODAL: Custom Broadcast Message when Pausing OPD */}
       {showPauseModal && (
-        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+        <div
+          className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pause-opd-title"
+        >
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
             <div className="flex justify-between items-center mb-4 pb-3 border-b border-slate-100">
               <div>
-                <h3 className="text-lg font-black text-slate-900">Pause OPD & Broadcast Notice</h3>
+                <h3 id="pause-opd-title" className="text-lg font-black text-slate-900">Pause OPD & Broadcast Notice</h3>
                 <p className="text-xs text-slate-500">This message will show on patient booking & tracking screens.</p>
               </div>
               <button

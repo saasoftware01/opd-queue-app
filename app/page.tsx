@@ -117,7 +117,16 @@ export default function RootPage() {
         } else {
           const statusResponse = await fetch('/api/auth/session', { cache: 'no-store' });
           if (!statusResponse.ok) {
-            router.replace('/login?reason=expired');
+            const expiredStatus: unknown = await statusResponse.json();
+            const expiredRole = typeof expiredStatus === 'object'
+              && expiredStatus !== null
+              && 'role' in expiredStatus
+              && (expiredStatus.role === 'admin'
+                || expiredStatus.role === 'reception'
+                || expiredStatus.role === 'patient')
+              ? expiredStatus.role
+              : null;
+            router.replace(expiredRole === 'patient' ? '/book' : '/login?reason=expired');
             return;
           }
           const status: unknown = await statusResponse.json();
