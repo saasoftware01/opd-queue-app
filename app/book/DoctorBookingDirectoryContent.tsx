@@ -4594,28 +4594,6 @@ function DoctorBookingDirectoryContent() {
                     </button>
                   )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    closePortalHistoryView('receipt', () => {
-                      setConfirmedTicket(null);
-                      if (isSharedTicketViewer) {
-                        setIsSharedTicketViewer(false);
-                        setSharedTrackingCredential(null);
-                        setActiveTab('DIRECTORY');
-                      }
-                    });
-                  }}
-                  className={`w-full py-2.5 text-center text-xs font-bold rounded-xl transition-colors cursor-pointer ${
-                    confirmedTicket.status === 'waiting' ? 'col-span-2 justify-self-center' : ''
-                  } ${
-                    confirmedTicket.status === 'completed'
-                      ? 'bg-blue-50 text-blue-700 hover:bg-blue-100'
-                      : 'text-slate-400 hover:text-slate-600'
-                  }`}
-                >
-                  {confirmedTicket.status === 'completed' ? 'Done / Back to Home' : '← Back to Portal'}
-                </button>
               </div>
 
             </div>
