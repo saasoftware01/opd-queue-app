@@ -9,6 +9,7 @@ interface LogoutConfirmModalProps {
   onConfirm: () => void | Promise<void>;
   loading?: boolean;
   errorMessage?: string;
+  rootBackGuard?: boolean;
 }
 
 export default function LogoutConfirmModal({
@@ -17,6 +18,7 @@ export default function LogoutConfirmModal({
   onConfirm,
   loading = false,
   errorMessage = '',
+  rootBackGuard = false,
 }: LogoutConfirmModalProps) {
   const titleId = useId();
 
@@ -28,6 +30,8 @@ export default function LogoutConfirmModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        data-logout-confirmation="true"
+        data-root-back-logout={rootBackGuard ? 'true' : undefined}
         className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
       >
         <div className="flex flex-col items-center text-center">

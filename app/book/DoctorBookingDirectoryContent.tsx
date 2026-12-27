@@ -1021,6 +1021,52 @@ function DoctorBookingDirectoryContent() {
   };
 
   useEffect(() => {
+    const handleBackDismiss = () => {
+      const dialogs = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')
+      ).filter((dialog) => dialog.dataset.rootBackLogout !== 'true');
+      const topDialog = dialogs[dialogs.length - 1];
+      const label = topDialog?.getAttribute('aria-labelledby');
+
+      switch (label) {
+        case 'patient-feedback-title':
+          setFeedbackDismissedTicketIds((current) => confirmedTicket
+            ? { ...current, [confirmedTicket.id]: true }
+            : current);
+          setRatingMessage('');
+          break;
+        case 'doctor-modal-title':
+          setSelectedDoctor(null);
+          setDetailsDoctor(null);
+          setSelectedSlotId('');
+          setErrorMsg('');
+          bookingProfileSourceDoctorRef.current = null;
+          break;
+        case 'patient-history-slip-title':
+          setShowHistorySlipPreview(false);
+          break;
+        case 'patient-auth-title':
+          setShowAuthModal(false);
+          setSelectedDoctor(null);
+          break;
+        case 'patient-settings-title':
+          if (!patientSettingsSaving) setShowPatientSettingsModal(false);
+          break;
+        case 'cancel-booking-confirmation-title':
+          setShowCancelBookingModal(false);
+          break;
+        case 'patient-delete-confirmation-title':
+          setShowPatientDeleteConfirmation(false);
+          setPatientDeleteError('');
+          break;
+        default:
+          if (topDialog?.dataset.logoutConfirmation === 'true') {
+            setShowPatientLogoutConfirmation(false);
+            setAuthError('');
+          }
+      }
+    };
+
     const handlePopState = (event: PopStateEvent) => {
       const state = isObjectRecord(event.state) ? event.state : {};
       const view = state.mediQueueView;
@@ -1088,9 +1134,13 @@ function DoctorBookingDirectoryContent() {
       setShowAuthModal(false);
     };
 
+    window.addEventListener('mediqueue:back', handleBackDismiss);
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, [doctors, historyTickets]);
+    return () => {
+      window.removeEventListener('mediqueue:back', handleBackDismiss);
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [confirmedTicket, doctors, historyTickets, patientSettingsSaving]);
 
   useEffect(() => {
     if (!Object.values(patientOtpCooldownUntilByPhone).some((expiresAt) => expiresAt > patientOtpCooldownNow)) {
@@ -2174,7 +2224,7 @@ function DoctorBookingDirectoryContent() {
       setConfirmedTicket(null);
       setActiveTab('DIRECTORY');
       setShowHistory(false);
-      router.replace('/login?reason=expired');
+      router.replace('/book');
     } catch (err: unknown) {
       console.error('Patient sign-out failed:', err);
       setAuthError(getErrorMessage(err, 'Could not sign out. Please try again.'));

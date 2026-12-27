@@ -29,7 +29,10 @@ export async function GET(request: Request) {
       const cookieStore = await cookies();
       cookieStore.set(AUTH_SESSION_COOKIE, '', expiredSessionCookieOptions());
     }
-    return Response.json({ error: 'Sign in is required.' }, { status: 401, headers: noStore });
+    return Response.json({
+      error: 'Sign in is required.',
+      ...(session && isSessionExpired(session) ? { role: session.role } : {}),
+    }, { status: 401, headers: noStore });
   }
 
   return Response.json({

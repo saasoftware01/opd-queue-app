@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Clock3, LoaderCircle, LogOut, RefreshCw } from 'lucide-react';
 import type { SessionRole } from '@/lib/server/auth-session';
@@ -18,14 +18,20 @@ function roleHome(role: SessionRole): string {
   return '/book';
 }
 
+function logoutDestination(role: SessionRole | null, expired: boolean): string {
+  if (role === 'patient') return '/book';
+  return expired ? '/login?reason=expired' : '/login';
+}
+
 function isAuthEntry(pathname: string): boolean {
   return pathname === '/login' || pathname === '/';
 }
 
 function isPortalHome(pathname: string, role: SessionRole): boolean {
-  if (role === 'admin') return pathname === '/admin';
-  if (role === 'reception') return pathname === '/reception';
-  return pathname === '/book' || pathname === '/portal';
+  const normalizedPathname = pathname.replace(/\/+$/, '') || '/';
+  if (role === 'admin') return normalizedPathname === '/admin';
+  if (role === 'reception') return normalizedPathname === '/reception';
+  return normalizedPathname === '/book' || normalizedPathname === '/portal';
 }
 
 function getHistoryStateRecord(state: unknown): Record<string, unknown> {
@@ -49,14 +55,16 @@ async function signOutLocal(role: SessionRole): Promise<string | null> {
       ? (await import('@/lib/supabase/patient-client')).patientSupabase
       : (await import('@/lib/supabase/client')).supabase;
     const { data: { session } } = await client.auth.getSession();
-    if (session?.access_token) {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
+    try {
       const response = await fetch('/api/auth/logout', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${session.access_token}` },
+        ...(session?.access_token
+          ? { headers: { Authorization: `Bearer ${session.access_token}` } }
+          : {}),
         cache: 'no-store',
-      }).catch((error: unknown) => {
-        serverSignOutError = error instanceof Error ? error.message : 'Server-side sign out failed.';
-        return null;
+        signal: controller.signal,
       });
       if (response && !response.ok) {
         const result: unknown = await response.json();
@@ -68,11 +76,11 @@ async function signOutLocal(role: SessionRole): Promise<string | null> {
           : 'Server-side sign out failed.';
         console.error(serverSignOutError);
       }
-    } else {
-      await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' }).catch((error: unknown) => {
-        serverSignOutError = error instanceof Error ? error.message : 'Server-side sign out failed.';
-        console.error(serverSignOutError);
-      });
+    } catch (error: unknown) {
+      serverSignOutError = error instanceof Error ? error.message : 'Server-side sign out failed.';
+      console.error(serverSignOutError);
+    } finally {
+      window.clearTimeout(timeout);
     }
   } catch (error) {
     console.error('Unable to prepare local sign out:', error);
@@ -91,60 +99,110 @@ function RootBackLogoutGuard({
   role,
   loggingOut,
   onConfirmLogout,
+  onCancelLogout,
 }: {
   role: SessionRole;
   loggingOut: boolean;
   onConfirmLogout: () => void;
+  onCancelLogout: () => void;
 }) {
   const [confirmationOpen, setConfirmationOpen] = useState(false);
+  const confirmationOpenRef = useRef(false);
   const guardStateRef = useRef<Record<string, unknown> | null>(null);
+  const guardUrlRef = useRef('');
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const currentState = getHistoryStateRecord(window.history.state);
     const currentGuardId = currentState.rootGuardEntryId;
-    const guardId = currentState.rootGuard === true
+    const guardUrl = window.location.href;
+    const canReuseGuard = currentState.rootGuard === true
       && typeof currentGuardId === 'string'
+      && currentState.rootGuardUrl === guardUrl
+      && currentState.rootGuardBufferVersion === 2;
+    const guardId = canReuseGuard
       ? currentGuardId
       : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    guardUrlRef.current = guardUrl;
     const guardState = {
       ...currentState,
       rootGuard: true,
       rootGuardEntryId: guardId,
+      rootGuardUrl: guardUrl,
+      rootGuardBufferVersion: 2,
+      rootGuardEntryKind: 'active',
     };
     guardStateRef.current = guardState;
-    if (
-      currentState.rootGuard !== true
-      || typeof currentGuardId !== 'string'
-    ) {
-      window.history.pushState(guardState, '');
+    if (!canReuseGuard) {
+      window.history.pushState({
+        ...guardState,
+        rootGuardEntryKind: 'buffer',
+      }, '', guardUrl);
+      window.history.pushState(guardState, '', guardUrl);
     }
 
     const handleRootBack = (event: PopStateEvent) => {
       const state = getHistoryStateRecord(event.state);
-      if (state.rootGuard === true && state.rootGuardEntryId === guardId) {
-        guardStateRef.current = state;
-        return;
-      }
-
       // Booking/history entries have their own popstate handling and must unwind first.
       if (role === 'patient' && typeof state.mediQueueView === 'string') return;
 
-      const nextGuardState = guardStateRef.current ?? { ...state, rootGuard: true };
+      event.stopImmediatePropagation();
+      const nextGuardState = {
+        ...state,
+        ...(guardStateRef.current ?? {}),
+        rootGuard: true,
+        rootGuardEntryId: guardId,
+        rootGuardUrl: guardUrlRef.current,
+        rootGuardBufferVersion: 2,
+        rootGuardEntryKind: 'active',
+      };
       guardStateRef.current = nextGuardState;
-      window.history.pushState(nextGuardState, '');
+      window.history.pushState(nextGuardState, '', guardUrlRef.current);
+      const innerDialog = document.querySelector(
+        '[role="dialog"][aria-modal="true"]:not([data-root-back-logout="true"])'
+      );
+      if (innerDialog) {
+        confirmationOpenRef.current = false;
+        setConfirmationOpen(false);
+        onCancelLogout();
+        window.dispatchEvent(new Event('mediqueue:back'));
+        return;
+      }
+      if (!confirmationOpenRef.current) onCancelLogout();
+      confirmationOpenRef.current = true;
       setConfirmationOpen(true);
     };
 
-    window.addEventListener('popstate', handleRootBack);
-    return () => window.removeEventListener('popstate', handleRootBack);
-  }, [role]);
+    window.addEventListener('popstate', handleRootBack, true);
+    document.documentElement.dataset.rootBackGuardReady = 'true';
+    let pendingOpenTimeout: number | null = null;
+    if (document.documentElement.dataset.rootBackGuardPending === 'true') {
+      delete document.documentElement.dataset.rootBackGuardPending;
+      pendingOpenTimeout = window.setTimeout(() => {
+        pendingOpenTimeout = null;
+        if (document.documentElement.dataset.rootBackGuardReady === 'true') {
+          confirmationOpenRef.current = true;
+          setConfirmationOpen(true);
+        }
+      }, 0);
+    }
+    return () => {
+      if (pendingOpenTimeout !== null) window.clearTimeout(pendingOpenTimeout);
+      window.removeEventListener('popstate', handleRootBack, true);
+      document.documentElement.dataset.rootBackGuardReady = 'inactive';
+    };
+  }, [onCancelLogout, role]);
 
   return (
     <LogoutConfirmModal
       open={confirmationOpen}
-      onCancel={() => setConfirmationOpen(false)}
+      onCancel={() => {
+        confirmationOpenRef.current = false;
+        setConfirmationOpen(false);
+        onCancelLogout();
+      }}
       onConfirm={onConfirmLogout}
       loading={loggingOut}
+      rootBackGuard
     />
   );
 }
@@ -157,22 +215,37 @@ export default function SessionWatcher() {
   const [extending, setExtending] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
-  const hadSession = useRef(false);
   const lastKnownRole = useRef<SessionRole | null>(null);
   const handlingExpiry = useRef(false);
   const handlingRootBackLogout = useRef(false);
 
+  const resetRootBackLogout = useCallback(() => {
+    setLoggingOut(false);
+  }, []);
+
   const checkSession = useCallback(async () => {
     const response = await fetch('/api/auth/session', { cache: 'no-store' });
     if (!response.ok) {
+      const result: unknown = await response.json();
+      const responseRole = typeof result === 'object'
+        && result !== null
+        && 'role' in result
+        && (result.role === 'admin' || result.role === 'reception' || result.role === 'patient')
+        ? result.role
+        : null;
+      const expiredRole = responseRole ?? lastKnownRole.current;
       setSession(null);
-      if (hadSession.current) {
-        if (lastKnownRole.current) await signOutLocal(lastKnownRole.current);
+      if (expiredRole) {
+        await signOutLocal(expiredRole);
+        router.replace(logoutDestination(expiredRole, true));
+      } else if (
+        pathname === '/reception'
+        || pathname.startsWith('/reception/')
+        || pathname === '/admin'
+        || pathname.startsWith('/admin/')
+      ) {
         router.replace('/login?reason=expired');
-      } else if (pathname === '/reception' || pathname.startsWith('/reception/')) {
-        router.replace('/login');
       }
-      hadSession.current = false;
       lastKnownRole.current = null;
       return null;
     }
@@ -196,7 +269,6 @@ export default function SessionWatcher() {
       session_expires_at: result.session_expires_at,
       session_max_expires_at: result.session_max_expires_at,
     };
-    hadSession.current = true;
     lastKnownRole.current = nextSession.role;
     setSession(nextSession);
 
@@ -225,7 +297,7 @@ export default function SessionWatcher() {
       });
     }
     setSession(null);
-    router.replace('/login?reason=expired');
+    router.replace(logoutDestination(session?.role ?? lastKnownRole.current, true));
   }, [router, session]);
 
   useEffect(() => {
@@ -253,22 +325,90 @@ export default function SessionWatcher() {
     return () => window.clearInterval(timer);
   }, []);
 
-  const confirmRootBackLogout = useCallback(async () => {
-    if (!session || handlingRootBackLogout.current) return;
+  useEffect(() => {
+    const root = document.documentElement;
+    const body = document.body;
+    const originalRootOverflow = root.style.overflow;
+    const originalRootOverscroll = root.style.overscrollBehavior;
+    const originalBodyOverflow = body.style.overflow;
+    const originalBodyOverscroll = body.style.overscrollBehavior;
+    const originalBodyPaddingRight = body.style.paddingRight;
+    let locked = false;
+
+    const restoreScroll = () => {
+      root.style.overflow = originalRootOverflow;
+      root.style.overscrollBehavior = originalRootOverscroll;
+      body.style.overflow = originalBodyOverflow;
+      body.style.overscrollBehavior = originalBodyOverscroll;
+      body.style.paddingRight = originalBodyPaddingRight;
+      locked = false;
+    };
+
+    const syncScrollLock = () => {
+      const hasVisibleModal = Array.from(document.querySelectorAll<HTMLElement>(
+        '[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'
+      )).some((modal) => (
+        !modal.hidden
+        && modal.getAttribute('aria-hidden') !== 'true'
+        && modal.getClientRects().length > 0
+      ));
+
+      if (hasVisibleModal === locked) return;
+      if (!hasVisibleModal) {
+        restoreScroll();
+        return;
+      }
+
+      const scrollbarWidth = window.innerWidth - root.clientWidth;
+      root.style.overflow = 'hidden';
+      root.style.overscrollBehavior = 'none';
+      body.style.overflow = 'hidden';
+      body.style.overscrollBehavior = 'none';
+      if (scrollbarWidth > 0) {
+        const currentPadding = Number.parseFloat(window.getComputedStyle(body).paddingRight) || 0;
+        body.style.paddingRight = `${currentPadding + scrollbarWidth}px`;
+      }
+      locked = true;
+    };
+
+    const observer = new MutationObserver(syncScrollLock);
+    observer.observe(body, {
+      attributes: true,
+      attributeFilter: ['aria-hidden', 'aria-modal', 'class', 'hidden', 'role'],
+      childList: true,
+      subtree: true,
+    });
+    syncScrollLock();
+
+    return () => {
+      observer.disconnect();
+      if (locked) restoreScroll();
+    };
+  }, []);
+
+  const confirmRootBackLogout = useCallback(async (role: SessionRole) => {
+    if (handlingRootBackLogout.current) return;
     handlingRootBackLogout.current = true;
     setLoggingOut(true);
     try {
-      const logoutError = await signOutLocal(session.role);
+      const logoutError = await signOutLocal(role);
       if (logoutError) console.error('Logout after browser Back failed:', logoutError);
-      setSession(null);
-      hadSession.current = false;
-      lastKnownRole.current = null;
-      router.replace('/login');
+    } catch (error: unknown) {
+      console.error('Logout after browser Back failed:', error);
     } finally {
+      const destination = logoutDestination(role, false);
+      setSession(null);
+      lastKnownRole.current = null;
       handlingRootBackLogout.current = false;
       setLoggingOut(false);
+      try {
+        router.replace(destination);
+      } catch (error: unknown) {
+        console.error('Client redirect after browser Back logout failed:', error);
+        window.location.replace(destination);
+      }
     }
-  }, [router, session]);
+  }, [router]);
 
   const remainingMs = session ? Date.parse(session.session_expires_at) - now : Number.POSITIVE_INFINITY;
   const maxReached = session
@@ -333,7 +473,14 @@ export default function SessionWatcher() {
     }
   }
 
-  const rootHomeRole = session && isPortalHome(pathname, session.role) ? session.role : null;
+  const normalizedPathname = pathname.replace(/\/+$/, '') || '/';
+  const isReceptionRoute = normalizedPathname === '/reception'
+    || normalizedPathname.startsWith('/reception/');
+  const isAdminRoute = normalizedPathname === '/admin'
+    || normalizedPathname.startsWith('/admin/');
+  const rootHomeRole = session
+    ? isPortalHome(pathname, session.role) ? session.role : null
+    : isReceptionRoute ? 'reception' : isAdminRoute ? 'admin' : null;
   const showSessionWarning = Boolean(session && remainingMs <= 5 * 60 * 1000);
   if (!rootHomeRole && !showSessionWarning) return null;
 
@@ -344,7 +491,8 @@ export default function SessionWatcher() {
           key={pathname}
           role={rootHomeRole}
           loggingOut={loggingOut}
-          onConfirmLogout={() => void confirmRootBackLogout()}
+          onConfirmLogout={() => void confirmRootBackLogout(rootHomeRole)}
+          onCancelLogout={resetRootBackLogout}
         />
       )}
       {showSessionWarning && session && (

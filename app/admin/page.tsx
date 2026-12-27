@@ -340,7 +340,7 @@ export default function AdminPage() {
     setAccountToDelete(null);
     setErrorMessage(logoutMessage || error?.message || '');
     setSuccessMessage('');
-    router.replace('/login?reason=expired');
+    router.replace('/login');
   }
 
   async function updateDirectoryListing(entity: DirectoryEntity, id: string, listed: boolean) {

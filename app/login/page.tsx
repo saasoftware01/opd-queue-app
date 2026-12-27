@@ -414,18 +414,13 @@ export default function LoginPage() {
                   Register Clinic / Hospital →
                 </Link>
               </p>
-              <p className="mt-3 text-xs text-slate-500">
-                Patient portal: <Link href="/book" className="font-semibold text-blue-600 hover:underline">sign in here</Link>
-                {' · '}
-                Admin: <Link href="/admin" className="font-semibold text-blue-600 hover:underline">admin sign in</Link>
-              </p>
             </div>
           </div>
 
           {/* Bottom Security Note */}
           <div className="mt-6 text-center">
             <span className="text-[11px] text-slate-600 font-medium">
-              Privacy-focused · Secure Clinic Portal
+              Privacy focused · Secure Clinic Portal
             </span>
             <nav aria-label="Legal information" className="mt-2 flex items-center justify-center gap-2 text-[11px] font-semibold">
               <Link

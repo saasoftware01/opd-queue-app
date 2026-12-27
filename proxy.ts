@@ -43,7 +43,11 @@ function clearSessionCookie(response: NextResponse): NextResponse {
   return response;
 }
 
-function expiredRedirect(request: NextRequest, apiRequest: boolean): NextResponse {
+function expiredRedirect(
+  request: NextRequest,
+  apiRequest: boolean,
+  role: SessionRole | null
+): NextResponse {
   if (apiRequest) {
     return noStore(clearSessionCookie(NextResponse.json(
       { error: 'Your session has expired. Sign in again.' },
@@ -51,7 +55,8 @@ function expiredRedirect(request: NextRequest, apiRequest: boolean): NextRespons
     )));
   }
 
-  const destination = new URL('/login?reason=expired', request.url);
+  const destinationPath = role === 'patient' ? '/book' : '/login?reason=expired';
+  const destination = new URL(destinationPath, request.url);
   return noStore(clearSessionCookie(NextResponse.redirect(destination, 307)));
 }
 
@@ -68,13 +73,13 @@ export function proxy(request: NextRequest) {
 
   if (invalidCookie && !isSessionCreation) {
     if (isReception || apiRole || isAdmin) {
-      return expiredRedirect(request, isApiPath(pathname));
+      return expiredRedirect(request, isApiPath(pathname), session?.role ?? null);
     }
   }
 
   if (isReception) {
     if (!session) {
-      if (cookieValue) return expiredRedirect(request, false);
+      if (cookieValue) return expiredRedirect(request, false, null);
       return noStore(NextResponse.redirect(new URL('/login', request.url), 307));
     }
     if (session.role !== 'reception') {
