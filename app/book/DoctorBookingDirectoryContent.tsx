@@ -51,6 +51,7 @@ import {
   Phone, 
   CheckCircle2, 
   XCircle, 
+  Info,
   AlertCircle, 
   ArrowLeft,
   ArrowRight,
@@ -3940,11 +3941,21 @@ function DoctorBookingDirectoryContent() {
     : null;
   const confirmedTicketWaitingBeforeShift = confirmedTicket?.status === 'waiting'
     && confirmedTicketSlotPhase === 'before';
-  const confirmedTicketWaitingAfterShift = confirmedTicket?.status === 'waiting'
+  const confirmedTicketIsCurrentlyServing = [
+    'in-consultation',
+    'in_progress',
+    'in-progress',
+    'called',
+  ].includes(confirmedTicket?.status?.toLowerCase() || '');
+  const confirmedTicketOvertime = confirmedTicket?.status === 'waiting'
     && confirmedTicketSlotPhase === 'completed';
   const confirmedTicketIsNextInLine = confirmedTicket?.status === 'waiting'
     && patientsAhead === 0
-    && (confirmedTicketSlotPhase === 'active' || confirmedTicketSlotPhase === null);
+    && (
+      confirmedTicketOvertime
+      || confirmedTicketSlotPhase === 'active'
+      || confirmedTicketSlotPhase === null
+    );
   const confirmedEstimatedWait = liveEstimatedWait;
   const printReceiptState = confirmedTicket
     && !isSharedTicketViewer
@@ -4329,10 +4340,10 @@ function DoctorBookingDirectoryContent() {
                 ? 'bg-amber-600'
                 : confirmedTicket.status === 'completed'
                 ? 'bg-emerald-600'
-                : confirmedTicket.status === 'in-consultation'
+                : confirmedTicketIsCurrentlyServing
                 ? 'bg-blue-600 animate-pulse'
-                : confirmedTicketWaitingAfterShift
-                ? 'bg-slate-600'
+                : confirmedTicketOvertime
+                ? 'bg-amber-600'
                 : confirmedTicketIsNextInLine
                 ? 'bg-indigo-600'
                 : 'bg-slate-900'
@@ -4349,16 +4360,16 @@ function DoctorBookingDirectoryContent() {
                   ? 'Token Skipped'
                   : confirmedTicket.status === 'completed'
                   ? 'Consultation Completed'
-                  : confirmedTicket.status === 'in-consultation'
+                  : confirmedTicketIsCurrentlyServing
                   ? '🔔 It’s Your Turn! Please Enter Cabin'
                   : confirmedTicketWaitingBeforeShift
                   ? confirmedTicketShiftLabel
                     ? `Queued for ${confirmedTicketShiftLabel}`
                     : 'Token Confirmed'
-                  : confirmedTicketWaitingAfterShift
-                  ? 'Shift completed'
                   : confirmedTicketIsNextInLine
                   ? 'You Are Next in Line!'
+                  : confirmedTicketOvertime
+                  ? 'Overtime · Queue Active'
                   : 'Token Confirmed & Queued'}
               </h2>
               <p className="text-xs text-white/80 mt-0.5">
@@ -4370,14 +4381,16 @@ function DoctorBookingDirectoryContent() {
                   ? 'Please visit the reception counter to reactivate your token.'
                   : confirmedTicket.status === 'completed'
                   ? 'Thank you for visiting! Wishing you a speedy recovery.'
-                  : confirmedTicket.status === 'in-consultation'
+                  : confirmedTicketIsCurrentlyServing
                   ? `You are now in consultation. Please proceed to ${formatRoomLabel(confirmedTicket.room_number)}.`
                   : confirmedTicketWaitingBeforeShift
                   ? `The ${confirmedTicketShiftLabel.toLowerCase() || 'scheduled shift'} has not started yet.`
-                  : confirmedTicketWaitingAfterShift
-                  ? 'The scheduled shift has ended.'
                   : confirmedTicketIsNextInLine
-                  ? 'You are next in line. Please be ready to enter when called.'
+                  ? confirmedTicketOvertime
+                    ? 'The scheduled shift has ended, and you are next in line. Please be ready to enter when called.'
+                    : 'You are next in line. Please be ready to enter when called.'
+                  : confirmedTicketOvertime
+                  ? 'The scheduled shift has ended, but your token is still queued.'
                   : 'Your token is queued. Live updates are active; keep this screen open.'}
               </p>
               {isSharedTicketViewer && (
@@ -4443,21 +4456,43 @@ function DoctorBookingDirectoryContent() {
                       Patients Ahead
                     </span>
                     <span className="text-2xl font-black text-blue-600 font-mono">
-                      {confirmedTicket.status === 'in-consultation' ? '0' : patientsAhead}
+                      {confirmedTicketIsCurrentlyServing ? '0' : patientsAhead}
                     </span>
                   </div>
 
                   <div className="col-span-2 pt-2 border-t border-blue-200/40 text-center">
                     <span className="text-xs font-semibold text-slate-600">
-                      {confirmedTicket.status === 'in-consultation' ? (
+                      {confirmedTicketIsCurrentlyServing ? (
                         <span className="text-blue-700 font-bold">Doctor is consulting you now.</span>
                       ) : confirmedTicketWaitingBeforeShift ? (
                         <>Shift starts at <strong className="text-slate-900">{formatOpdTime(confirmedTicket.slot_start_time.slice(0, 5))}</strong></>
-                      ) : confirmedTicketWaitingAfterShift ? (
-                        <strong className="text-slate-900">Shift completed</strong>
                       ) : (
                         <>
                           Est. Wait Time: <strong className="text-slate-900">{confirmedEstimatedWait || (waitTimeUnavailable ? 'Unavailable' : 'Updating...')}</strong>
+                          {confirmedTicketOvertime && (
+                            <button
+                              type="button"
+                              data-schedule-tooltip-trigger
+                              className="ml-1 inline-flex h-4 w-4 items-center justify-center rounded-full text-amber-700 hover:bg-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber-600"
+                              title="Overtime · Est. wait updates live"
+                              aria-label="Overtime · Est. wait updates live"
+                              aria-describedby={
+                                scheduleTooltip?.id === `overtime-wait-${confirmedTicket.id}`
+                                  ? scheduleTooltip.id
+                                  : undefined
+                              }
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                toggleScheduleTooltip(
+                                  event,
+                                  `overtime-wait-${confirmedTicket.id}`,
+                                  'Overtime · Est. wait updates live'
+                                );
+                              }}
+                            >
+                              <Info aria-hidden="true" className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                         </>
                       )}
                     </span>

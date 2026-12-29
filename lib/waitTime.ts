@@ -91,9 +91,8 @@ export function getWaitTimePace(queueTokens: WaitTimeToken[]): WaitTimePace {
       const completedAt = timestamp(token.completed_at);
       if (calledAt === null || completedAt === null) return null;
       const duration = (completedAt - calledAt) / 60_000;
-      return duration >= 1 && duration <= 45
-        ? { duration, completedAt }
-        : null;
+      if (duration < 0 || duration > 45) return null;
+      return { duration: Math.max(1, duration), completedAt };
     })
     .filter((item): item is { duration: number; completedAt: number } => item !== null)
     .sort((first, second) => second.completedAt - first.completedAt)
