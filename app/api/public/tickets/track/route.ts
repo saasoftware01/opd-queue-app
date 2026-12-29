@@ -1,6 +1,11 @@
 import { createClient } from '@supabase/supabase-js';
 import { getClinicDateString } from '@/lib/clinic-day';
 import { verifyTicketTrackingCredential } from '@/lib/server/ticket-tracking-link';
+import {
+  getEstimatedWaitTime,
+  getWaitingPatientsAhead,
+  type WaitTimeToken,
+} from '@/lib/waitTime';
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -40,6 +45,7 @@ export async function GET(request: Request) {
       priority,
       patient_name,
       status,
+      called_at,
       created_at,
       doctors (
         name,
@@ -68,14 +74,16 @@ export async function GET(request: Request) {
 
   let nowServingToken: string | null = null;
   let patientsAhead = 0;
+  let estimatedWait: string | null = null;
   if (ticket.doctor_id && ticket.slot_id && status === 'waiting') {
     const [
       { data: inCabin, error: inCabinError },
       { data: waiting, error: queueError },
+      { data: completed, error: completedError },
     ] = await Promise.all([
       admin
         .from('tickets')
-        .select('token_code')
+        .select('status, token_code, token_number, priority, called_at, completed_at, created_at')
         .eq('doctor_id', ticket.doctor_id)
         .eq('slot_id', ticket.slot_id)
         .eq('booking_date', ticket.booking_date)
@@ -83,27 +91,43 @@ export async function GET(request: Request) {
         .maybeSingle(),
       admin
         .from('tickets')
-        .select('token_number, priority')
+        .select('status, token_number, priority, called_at, completed_at, created_at')
         .eq('doctor_id', ticket.doctor_id)
         .eq('slot_id', ticket.slot_id)
         .eq('booking_date', ticket.booking_date)
         .eq('status', 'waiting'),
+      admin
+        .from('tickets')
+        .select('status, token_number, priority, called_at, completed_at, created_at')
+        .eq('doctor_id', ticket.doctor_id)
+        .eq('slot_id', ticket.slot_id)
+        .eq('booking_date', ticket.booking_date)
+        .eq('status', 'completed')
+        .not('called_at', 'is', null)
+        .not('completed_at', 'is', null)
+        .order('completed_at', { ascending: false, nullsFirst: false }),
     ]);
 
-    if (inCabinError || queueError) {
-      console.error('Shared token queue lookup failed:', inCabinError || queueError);
+    if (inCabinError || queueError || completedError) {
+      console.error('Shared token queue lookup failed:', inCabinError || queueError || completedError);
       return response({ error: 'Unable to load the live queue.' }, 500);
     }
     nowServingToken = inCabin?.token_code || null;
-    patientsAhead = (waiting || []).filter((waitingTicket) =>
-      waitingTicket.priority === 'emergency'
-        ? ticket.priority !== 'emergency' || waitingTicket.token_number < ticket.token_number
-        : ticket.priority !== 'emergency' && waitingTicket.token_number < ticket.token_number
-    ).length;
+    const queueTokens: WaitTimeToken[] = [
+      ...(inCabin ? [inCabin] : []),
+      ...(waiting || []),
+      ...(completed || []),
+    ];
+    patientsAhead = getWaitingPatientsAhead(ticket, queueTokens);
+    estimatedWait = getEstimatedWaitTime({
+      ticket,
+      queueTokens,
+      now: new Date(),
+    });
   } else if (ticket.doctor_id && ticket.slot_id && status === 'in-consultation') {
     const { data: inCabin, error: inCabinError } = await admin
       .from('tickets')
-      .select('token_code')
+      .select('status, token_code, token_number, priority, called_at, completed_at, created_at')
       .eq('doctor_id', ticket.doctor_id)
       .eq('slot_id', ticket.slot_id)
       .eq('booking_date', ticket.booking_date)
@@ -114,6 +138,11 @@ export async function GET(request: Request) {
       return response({ error: 'Unable to load the live queue.' }, 500);
     }
     nowServingToken = inCabin?.token_code || null;
+    estimatedWait = getEstimatedWaitTime({
+      ticket,
+      queueTokens: inCabin ? [inCabin] : [],
+      now: new Date(),
+    });
   }
 
   const doctor = Array.isArray(ticket.doctors) ? ticket.doctors[0] : ticket.doctors;
@@ -130,6 +159,7 @@ export async function GET(request: Request) {
       slot_end_time: slot?.end_time || '',
       patient_name: ticket.patient_name,
       status,
+      priority: ticket.priority,
       created_at: ticket.created_at,
       doctor_name: doctor?.name || 'Doctor',
       room_number: doctor?.room_number || 'Room 1',
@@ -137,5 +167,6 @@ export async function GET(request: Request) {
     },
     now_serving_token: nowServingToken,
     patients_ahead: patientsAhead,
+    estimated_wait: estimatedWait,
   });
 }

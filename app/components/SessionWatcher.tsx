@@ -19,6 +19,7 @@ function roleHome(role: SessionRole): string {
 }
 
 function logoutDestination(role: SessionRole | null, expired: boolean): string {
+  if (role === 'admin') return '/admin';
   if (role === 'patient') return '/book';
   return expired ? '/login?reason=expired' : '/login';
 }
@@ -241,8 +242,6 @@ export default function SessionWatcher() {
       } else if (
         pathname === '/reception'
         || pathname.startsWith('/reception/')
-        || pathname === '/admin'
-        || pathname.startsWith('/admin/')
       ) {
         router.replace('/login?reason=expired');
       }
