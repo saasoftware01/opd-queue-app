@@ -182,6 +182,7 @@ export default function ReceptionDeskPage() {
   const [activeReceptionSection, setActiveReceptionSection] = useState<'queue' | 'history'>('queue');
   const [todayCompletedCount, setTodayCompletedCount] = useState<number>(0);
   const [todayCollection, setTodayCollection] = useState<number>(0);
+  const [queuePaceTooltipOpen, setQueuePaceTooltipOpen] = useState(false);
   const waitTimeTokens = useMemo<WaitTimeToken[]>(() => [
     ...waitTimeQueueTickets.filter((ticket) => ticket.status !== 'completed'),
     ...completedWaitTimeTokens,
@@ -716,14 +717,14 @@ export default function ReceptionDeskPage() {
       setQueueRealtimePaused(false);
     };
     const channel = supabase
-      .channel(`reception-queue-sync-${departmentId}-${slotId}`)
+      .channel(`reception-queue-sync-${departmentId}-${doctorId}`)
       .on(
         'postgres_changes',
         {
           event: '*',
           schema: 'public',
           table: 'tickets',
-          filter: `slot_id=eq.${slotId}`,
+          filter: `doctor_id=eq.${doctorId}`,
         },
         () => {
           if (isActive) {
@@ -750,6 +751,7 @@ export default function ReceptionDeskPage() {
   async function fetchDoctorQueue(docId: string, slotId: string) {
     try {
       const bookingDate = getClinicDateString();
+      const { start: todayStart, end: todayEnd } = getClinicDateRange(bookingDate, bookingDate);
 
       const [
         { data, error },
@@ -794,15 +796,36 @@ export default function ReceptionDeskPage() {
 
       if (previousActiveError) throw previousActiveError;
 
+      const todayCompletedTickets: Pick<QueueTicket, 'paid_amount'>[] = [];
+      const summaryBatchSize = 500;
+      let summaryOffset = 0;
+      let hasMoreSummaryTickets = true;
+      while (hasMoreSummaryTickets) {
+        const { data: completedBatch, error: completedSummaryError } = await supabase
+          .from('tickets')
+          .select('paid_amount')
+          .eq('doctor_id', docId)
+          .eq('status', 'completed')
+          .gte('created_at', todayStart)
+          .lt('created_at', todayEnd)
+          .order('created_at', { ascending: true })
+          .range(summaryOffset, summaryOffset + summaryBatchSize - 1);
+
+        if (completedSummaryError) throw completedSummaryError;
+
+        const batch = (completedBatch || []) as Pick<QueueTicket, 'paid_amount'>[];
+        todayCompletedTickets.push(...batch);
+        hasMoreSummaryTickets = batch.length === summaryBatchSize;
+        summaryOffset += summaryBatchSize;
+      }
+
       // Find if this doctor is already consulting a patient
       const active = tickets.find((t) => t.status === 'in-consultation' && t.doctor_id === docId);
       setPreviousDayConsultation((previousActive as QueueTicket | null) || null);
       setCurrentPatient((previousActive as QueueTicket | null) || active || null);
 
-      // Track completed patients today for clinic metrics
-      const completed = tickets.filter((t) => t.status === 'completed');
-      setTodayCompletedCount(completed.length);
-      setTodayCollection(completed.reduce((total, ticket) => total + (ticket.paid_amount ?? 0), 0));
+      setTodayCompletedCount(todayCompletedTickets.length);
+      setTodayCollection(todayCompletedTickets.reduce((total, ticket) => total + (ticket.paid_amount ?? 0), 0));
 
       // Sort the waiting queue by token number only.
       const waiting = tickets.filter((t) => t.status === 'waiting');
@@ -2185,27 +2208,42 @@ export default function ReceptionDeskPage() {
               </h3>
               <div className="space-y-4">
                 <div className="flex justify-between items-center">
-                  <span className="text-xs text-slate-500 font-medium">Waiting Outside:</span>
+                  <span className="text-xs text-slate-500 font-medium">
+                    Waiting Outside ({currentSlot?.slot_name || 'selected shift'}):
+                  </span>
                   <span className="text-2xl font-black text-blue-600 font-mono">{queueTickets.length}</span>
                 </div>
                 <div className="flex justify-between items-center">
-                  <span
-                    className="group relative inline-flex cursor-help items-center gap-1 text-xs font-medium text-slate-500 focus:outline-none"
-                    tabIndex={0}
+                  <button
+                    type="button"
+                    className="group relative inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-left text-xs font-medium text-slate-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
                     aria-describedby="queue-time-pace-tooltip"
+                    aria-label="Est. Queue Time information"
+                    onClick={() => setQueuePaceTooltipOpen(true)}
+                    onBlur={() => setQueuePaceTooltipOpen(false)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') {
+                        setQueuePaceTooltipOpen(false);
+                        event.currentTarget.blur();
+                      }
+                    }}
                   >
                     <span>Est. Queue Time:</span>
                     <Info aria-hidden="true" className="h-3.5 w-3.5 text-slate-400" />
                     <span
                       id="queue-time-pace-tooltip"
                       role="tooltip"
-                      className="invisible absolute left-0 top-full z-20 mt-2 w-48 rounded-lg bg-slate-900 px-3 py-2 text-[10px] font-medium leading-relaxed text-white opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus:visible group-focus:opacity-100"
+                      className={`absolute left-0 top-full z-20 mt-1 w-max max-w-[calc(100vw-2rem)] rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium leading-relaxed text-slate-700 opacity-0 shadow-md transition-opacity ${
+                        queuePaceTooltipOpen
+                          ? 'visible opacity-100'
+                          : 'invisible group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100'
+                      }`}
                     >
                       {waitTimePace.averageMinutes === null
                         ? '(est. 5–10 min/patient)'
                         : `(avg. ${Math.round(waitTimePace.averageMinutes)} min/patient)`}
                     </span>
-                  </span>
+                  </button>
                   <span className="text-right text-sm font-bold text-slate-800">
                     {getEstimatedWaitTime({
                       ticket: queueTickets[queueTickets.length - 1]
@@ -2215,9 +2253,6 @@ export default function ReceptionDeskPage() {
                       queueTokens: waitTimeTokens,
                       now: currentTime,
                     }) ?? '—'}
-                    <span className="block text-[10px] font-medium text-slate-500">
-                      {waitTimePace.validCompletedCount} valid sample{waitTimePace.validCompletedCount === 1 ? '' : 's'}
-                    </span>
                   </span>
                 </div>
                 <div className="flex justify-between items-center">
@@ -2478,7 +2513,7 @@ export default function ReceptionDeskPage() {
                 type="button"
                 onClick={() => void handleDownloadHistoryPdf()}
                 disabled={historyLoading || historyPdfLoading || isHistoryRangeInvalid || filteredHistoryTickets.length === 0}
-                className="flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex items-center gap-2 rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <FileText className="h-4 w-4" />
                 {historyPdfLoading ? 'Generating PDF...' : 'Download PDF'}
