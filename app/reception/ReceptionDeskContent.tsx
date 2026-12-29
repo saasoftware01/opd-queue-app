@@ -12,6 +12,7 @@ import {
   Users, 
   Printer, 
   AlertCircle, 
+  Info,
   CheckCircle2, 
   X,
   Clock,
@@ -69,7 +70,7 @@ import { readPushNotificationResponse } from '@/lib/push-notification-response';
 import IndianCityField from '@/app/components/IndianCityField';
 import VerifiedPhoneEditor from '@/app/components/VerifiedPhoneEditor';
 import { getCanonicalIndianCity } from '@/lib/indian-cities';
-import { getEstimatedWaitTime, type WaitTimeToken } from '@/lib/waitTime';
+import { getEstimatedWaitTime, getWaitTimePace, type WaitTimeToken } from '@/lib/waitTime';
 
 interface ExtendedDoctor extends Doctor {
   slots: DoctorSlot[];
@@ -185,6 +186,7 @@ export default function ReceptionDeskPage() {
     ...waitTimeQueueTickets.filter((ticket) => ticket.status !== 'completed'),
     ...completedWaitTimeTokens,
   ], [completedWaitTimeTokens, waitTimeQueueTickets]);
+  const waitTimePace = useMemo(() => getWaitTimePace(waitTimeTokens), [waitTimeTokens]);
   const [historyTickets, setHistoryTickets] = useState<QueueTicket[]>([]);
   const [historyStartDate, setHistoryStartDate] = useState(getClinicDateString());
   const [historyEndDate, setHistoryEndDate] = useState(getClinicDateString());
@@ -2187,8 +2189,24 @@ export default function ReceptionDeskPage() {
                   <span className="text-2xl font-black text-blue-600 font-mono">{queueTickets.length}</span>
                 </div>
                 <div className="flex justify-between items-center">
-                  <span className="text-xs text-slate-500 font-medium">Estimated Delay:</span>
-                  <span className="text-sm font-bold text-slate-800">
+                  <span
+                    className="group relative inline-flex cursor-help items-center gap-1 text-xs font-medium text-slate-500 focus:outline-none"
+                    tabIndex={0}
+                    aria-describedby="queue-time-pace-tooltip"
+                  >
+                    <span>Est. Queue Time:</span>
+                    <Info aria-hidden="true" className="h-3.5 w-3.5 text-slate-400" />
+                    <span
+                      id="queue-time-pace-tooltip"
+                      role="tooltip"
+                      className="invisible absolute left-0 top-full z-20 mt-2 w-48 rounded-lg bg-slate-900 px-3 py-2 text-[10px] font-medium leading-relaxed text-white opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus:visible group-focus:opacity-100"
+                    >
+                      {waitTimePace.averageMinutes === null
+                        ? '(est. 5–10 min/patient)'
+                        : `(avg. ${Math.round(waitTimePace.averageMinutes)} min/patient)`}
+                    </span>
+                  </span>
+                  <span className="text-right text-sm font-bold text-slate-800">
                     {getEstimatedWaitTime({
                       ticket: queueTickets[queueTickets.length - 1]
                         || (currentPatient?.booking_date === getClinicDateString(currentTime)
@@ -2197,6 +2215,9 @@ export default function ReceptionDeskPage() {
                       queueTokens: waitTimeTokens,
                       now: currentTime,
                     }) ?? '—'}
+                    <span className="block text-[10px] font-medium text-slate-500">
+                      {waitTimePace.validCompletedCount} valid sample{waitTimePace.validCompletedCount === 1 ? '' : 's'}
+                    </span>
                   </span>
                 </div>
                 <div className="flex justify-between items-center">
@@ -2207,9 +2228,7 @@ export default function ReceptionDeskPage() {
                 </div>
                 {isSoloClinicMode && (
                   <div className="flex justify-between items-center pt-2 border-t border-slate-100">
-                    <span className="text-xs text-slate-500 font-medium flex items-center gap-1">
-                      <IndianRupee className="w-3.5 h-3.5" /> Collections:
-                    </span>
+                    <span className="text-xs text-slate-500 font-medium">Collections:</span>
                     <span className="text-sm font-black text-slate-900 font-mono">
                       ₹{todayCollection.toLocaleString('en-IN')}
                     </span>

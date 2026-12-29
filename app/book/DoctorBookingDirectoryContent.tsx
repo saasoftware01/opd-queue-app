@@ -4458,7 +4458,6 @@ function DoctorBookingDirectoryContent() {
                       ) : (
                         <>
                           Est. Wait Time: <strong className="text-slate-900">{confirmedEstimatedWait || (waitTimeUnavailable ? 'Unavailable' : 'Updating...')}</strong>
-                          <span className="ml-2 text-[10px] font-medium text-slate-500">Est. wait updates live</span>
                         </>
                       )}
                     </span>

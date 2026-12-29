@@ -14,6 +14,11 @@ export interface WaitTimeEstimateInput {
   now: Date | string | number;
 }
 
+export interface WaitTimePace {
+  validCompletedCount: number;
+  averageMinutes: number | null;
+}
+
 const TERMINAL_STATUSES = new Set(['cancelled', 'expired', 'skipped']);
 const CURRENT_STATUSES = new Set(['in-consultation', 'in_progress', 'in-progress', 'called']);
 
@@ -56,11 +61,48 @@ export function getWaitingPatientsAhead(
   ).length;
 }
 
+function formatMinutes(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`;
+
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  const hourLabel = hours === 1 ? 'hr' : 'hrs';
+  return remainingMinutes === 0
+    ? `${hours} ${hourLabel}`
+    : `${hours} ${hourLabel} ${remainingMinutes} min`;
+}
+
+function formatMinuteRange(lower: number, upper: number): string {
+  return `~${formatMinutes(lower)}–${formatMinutes(upper)}`;
+}
+
 function formatRange(estimate: number): string {
   const safeEstimate = Number.isFinite(estimate) ? Math.max(1, estimate) : 1;
   const lower = Math.max(1, Math.floor(safeEstimate * 0.85));
   const upper = Math.max(lower + 2, Math.ceil(safeEstimate * 1.15));
-  return `~${lower}–${upper} min`;
+  return formatMinuteRange(lower, upper);
+}
+
+export function getWaitTimePace(queueTokens: WaitTimeToken[]): WaitTimePace {
+  const validDurations = queueTokens
+    .filter((token) => token.status?.toLowerCase() === 'completed')
+    .map((token) => {
+      const calledAt = timestamp(token.called_at);
+      const completedAt = timestamp(token.completed_at);
+      if (calledAt === null || completedAt === null) return null;
+      const duration = (completedAt - calledAt) / 60_000;
+      return duration >= 1 && duration <= 45
+        ? { duration, completedAt }
+        : null;
+    })
+    .filter((item): item is { duration: number; completedAt: number } => item !== null)
+    .sort((first, second) => second.completedAt - first.completedAt)
+    .slice(0, 10);
+
+  const averageMinutes = validDurations.length >= 3
+    ? validDurations.reduce((total, item) => total + item.duration, 0) / validDurations.length + 1
+    : null;
+  return { validCompletedCount: validDurations.length, averageMinutes };
 }
 
 export function getEstimatedWaitTime({
@@ -78,30 +120,16 @@ export function getEstimatedWaitTime({
   );
   const waitingAhead = getWaitingPatientsAhead(ticket, queueTokens);
 
-  if (waitingAhead === 0 && !activePatient) return "You're next";
+  if (waitingAhead === 0 && !activePatient) return formatMinuteRange(0, 5);
 
-  const validDurations = queueTokens
-    .filter((token) => token.status?.toLowerCase() === 'completed')
-    .map((token) => {
-      const calledAt = timestamp(token.called_at);
-      const completedAt = timestamp(token.completed_at);
-      if (calledAt === null || completedAt === null) return null;
-      const duration = (completedAt - calledAt) / 60_000;
-      return duration >= 1 && duration <= 45
-        ? { duration, completedAt }
-        : null;
-    })
-    .filter((item): item is { duration: number; completedAt: number } => item !== null)
-    .sort((first, second) => second.completedAt - first.completedAt)
-    .slice(0, 10);
+  const pace = getWaitTimePace(queueTokens);
 
-  if (validDurations.length < 3) {
+  if (pace.averageMinutes === null) {
     const patientsToServe = waitingAhead + (activePatient ? 1 : 0);
-    return `~${patientsToServe * 5}–${patientsToServe * 10} min`;
+    return formatMinuteRange(patientsToServe * 5, patientsToServe * 10);
   }
 
-  const averageMinutes = validDurations.reduce((total, item) => total + item.duration, 0)
-    / validDurations.length + 1;
+  const averageMinutes = pace.averageMinutes;
   let remainingCurrent = 0;
   if (activePatient) {
     const nowValue = now instanceof Date ? now.getTime() : new Date(now).getTime();
