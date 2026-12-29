@@ -72,6 +72,9 @@ export function proxy(request: NextRequest) {
   const invalidCookie = Boolean(cookieValue && (!session || isSessionExpired(session)));
 
   if (invalidCookie && !isSessionCreation) {
+    if (isAdmin && !apiRole) {
+      return noStore(clearSessionCookie(NextResponse.next()));
+    }
     if (isReception || apiRole || isAdmin) {
       return expiredRedirect(request, isApiPath(pathname), session?.role ?? null);
     }

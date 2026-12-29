@@ -309,6 +309,7 @@ interface ConfirmedTicket {
   created_at?: string;
   doctor_id?: string;
   slot_id?: string;
+  priority?: string;
   rating?: number | null;
   rating_comment?: string | null;
 }
@@ -325,6 +326,7 @@ interface SharedTrackingSnapshot {
     slot_end_time: string;
     patient_name: string;
     status: string;
+    priority: string;
     created_at: string;
     doctor_name: string;
     room_number: string;
@@ -332,6 +334,7 @@ interface SharedTrackingSnapshot {
   };
   now_serving_token: string | null;
   patients_ahead: number;
+  estimated_wait: string | null;
 }
 
 function isSharedTrackingSnapshot(value: unknown): value is SharedTrackingSnapshot {
@@ -347,12 +350,14 @@ function isSharedTrackingSnapshot(value: unknown): value is SharedTrackingSnapsh
     && typeof ticket.slot_end_time === 'string'
     && typeof ticket.patient_name === 'string'
     && typeof ticket.status === 'string'
+    && typeof ticket.priority === 'string'
     && typeof ticket.created_at === 'string'
     && typeof ticket.doctor_name === 'string'
     && typeof ticket.room_number === 'string'
     && typeof ticket.clinic_name === 'string'
     && (typeof value.now_serving_token === 'string' || value.now_serving_token === null)
-    && typeof value.patients_ahead === 'number';
+    && typeof value.patients_ahead === 'number'
+    && (typeof value.estimated_wait === 'string' || value.estimated_wait === null);
 }
 
 function getTerminalSharedTrackingSnapshot(value: unknown): SharedTrackingSnapshot | null {
@@ -384,6 +389,7 @@ function getTerminalSharedTrackingSnapshot(value: unknown): SharedTrackingSnapsh
       slot_end_time: typeof ticket.slot_end_time === 'string' ? ticket.slot_end_time : '',
       patient_name: ticket.patient_name,
       status: ticket.status,
+      priority: typeof ticket.priority === 'string' ? ticket.priority : 'normal',
       created_at: typeof ticket.created_at === 'string' ? ticket.created_at : '',
       doctor_name: typeof ticket.doctor_name === 'string' ? ticket.doctor_name : 'Doctor',
       room_number: typeof ticket.room_number === 'string' ? ticket.room_number : 'Room 1',
@@ -393,6 +399,7 @@ function getTerminalSharedTrackingSnapshot(value: unknown): SharedTrackingSnapsh
     patients_ahead: typeof value.patients_ahead === 'number' && Number.isFinite(value.patients_ahead)
       ? value.patients_ahead
       : 0,
+    estimated_wait: typeof value.estimated_wait === 'string' ? value.estimated_wait : null,
   };
 }
 
@@ -412,6 +419,7 @@ function toSharedConfirmedTicket(snapshot: SharedTrackingSnapshot): ConfirmedTic
     room_number: snapshot.ticket.room_number,
     booking_amount: 0,
     status: snapshot.ticket.status,
+    priority: snapshot.ticket.priority,
     created_at: snapshot.ticket.created_at,
     doctor_id: snapshot.ticket.doctor_id || undefined,
   };
@@ -893,6 +901,8 @@ function DoctorBookingDirectoryContent() {
   const callAlertStatusRequestRef = useRef(0);
   const [nowServingToken, setNowServingToken] = useState<string | null>(null);
   const [patientsAhead, setPatientsAhead] = useState<number>(0);
+  const [liveEstimatedWait, setLiveEstimatedWait] = useState<string | null>(null);
+  const [waitTimeUnavailable, setWaitTimeUnavailable] = useState(false);
   const [trackerTickets, setTrackerTickets] = useState<ConfirmedTicket[]>([]);
   const [expandedTrackerTicketId, setExpandedTrackerTicketId] = useState<string | null>(null);
   const [expandedConfirmedTicketId, setExpandedConfirmedTicketId] = useState<string | null>(null);
@@ -2896,6 +2906,8 @@ function DoctorBookingDirectoryContent() {
     const activeTicketId = confirmedTicketId;
     const activeUserId = currentUser?.id ?? null;
     let isActive = true;
+    setLiveEstimatedWait(null);
+    setWaitTimeUnavailable(false);
 
     async function syncLiveQueuePosition() {
       const requestIsCurrent = () => isActive && (
@@ -2909,6 +2921,8 @@ function DoctorBookingDirectoryContent() {
           const snapshot = await fetchSharedTrackingSnapshot(sharedTrackingCredential);
           if (!requestIsCurrent()) return;
           setTrackerError('');
+          setLiveEstimatedWait(snapshot.estimated_wait);
+          setWaitTimeUnavailable(snapshot.estimated_wait === null);
           setConfirmedTicket((previous) => previous
             ? { ...previous, ...toSharedConfirmedTicket(snapshot) }
             : null);
@@ -2919,7 +2933,7 @@ function DoctorBookingDirectoryContent() {
 
         const { data: currentT, error: currentTicketError } = await patientSupabase
           .from('tickets')
-          .select('status, token_number, token_code, booking_date, slot_id, doctor_id, priority, rating')
+          .select('status, token_number, token_code, booking_date, slot_id, doctor_id, priority, rating, called_at, created_at')
           .eq('id', activeTicketId)
           .single();
 
@@ -2938,54 +2952,61 @@ function DoctorBookingDirectoryContent() {
             token_code: currentT.token_code,
             booking_date: currentT.booking_date,
             status: displayStatus,
+            priority: currentT.priority,
             rating: currentT.rating,
           } : null);
 
           if (displayStatus === 'expired') {
             setNowServingToken(null);
             setPatientsAhead(0);
+            setLiveEstimatedWait(null);
+            setWaitTimeUnavailable(false);
             return;
           }
 
           if (!currentT.doctor_id || !currentT.slot_id) {
             setNowServingToken(null);
             setPatientsAhead(0);
+            setLiveEstimatedWait(null);
+            setWaitTimeUnavailable(true);
             return;
           }
 
-          const [
-            { data: inCabin, error: inCabinError },
-            { data: waiting, error: waitingError },
-          ] = await Promise.all([
-            patientSupabase
-              .from('tickets')
-              .select('token_code')
-              .eq('doctor_id', currentT.doctor_id)
-              .eq('slot_id', currentT.slot_id)
-              .eq('booking_date', currentT.booking_date)
-              .eq('status', 'in-consultation')
-              .maybeSingle(),
-            patientSupabase
-              .from('tickets')
-              .select('token_number, priority')
-              .eq('doctor_id', currentT.doctor_id)
-              .eq('slot_id', currentT.slot_id)
-              .eq('booking_date', currentT.booking_date)
-              .eq('status', 'waiting'),
-          ]);
+          const { data: { session }, error: sessionError } = await patientSupabase.auth.getSession();
+          if (sessionError) throw sessionError;
+          if (!session) throw new Error('Sign in to refresh the live queue.');
+          const queueResponse = await fetch(
+            `/api/patient/tickets/estimated-wait?ticket_id=${encodeURIComponent(activeTicketId)}`,
+            {
+              headers: { authorization: `Bearer ${session.access_token}` },
+              cache: 'no-store',
+            }
+          );
+          const queueResult: unknown = await queueResponse.json();
+          if (!queueResponse.ok) {
+            const message = isObjectRecord(queueResult) && typeof queueResult.error === 'string'
+              ? queueResult.error
+              : 'Unable to load the live queue.';
+            throw new Error(message);
+          }
+          if (
+            !isObjectRecord(queueResult)
+            || (typeof queueResult.now_serving_token !== 'string' && queueResult.now_serving_token !== null)
+            || typeof queueResult.patients_ahead !== 'number'
+            || !Number.isFinite(queueResult.patients_ahead)
+            || (typeof queueResult.estimated_wait !== 'string' && queueResult.estimated_wait !== null)
+          ) {
+            throw new Error('The live queue response was invalid.');
+          }
           if (!requestIsCurrent()) return;
-          if (inCabinError) throw inCabinError;
-          if (waitingError) throw waitingError;
-
-          setNowServingToken(inCabin?.token_code || null);
-          setPatientsAhead((waiting || []).filter((ticket) =>
-            ticket.priority === 'emergency'
-              ? currentT.priority !== 'emergency' || ticket.token_number < currentT.token_number
-              : currentT.priority !== 'emergency' && ticket.token_number < currentT.token_number
-          ).length);
+          setNowServingToken(queueResult.now_serving_token);
+          setPatientsAhead(queueResult.patients_ahead);
+          setLiveEstimatedWait(queueResult.estimated_wait);
+          setWaitTimeUnavailable(queueResult.estimated_wait === null);
         }
       } catch (err) {
         console.error('Queue sync error:', err);
+        if (requestIsCurrent()) setWaitTimeUnavailable(true);
         if (requestIsCurrent() && sharedTrackingCredential) {
           setTrackerError(getErrorMessage(err, 'Unable to refresh the shared token.'));
         }
@@ -3014,9 +3035,13 @@ function DoctorBookingDirectoryContent() {
         }
       )
       .subscribe();
+    const refreshInterval = window.setInterval(() => {
+      void syncLiveQueuePosition();
+    }, 60_000);
 
     return () => {
       isActive = false;
+      window.clearInterval(refreshInterval);
       patientSupabase.removeChannel(channel);
     };
   }, [confirmedTicketId, sharedTrackingCredential, currentUser?.id]);
@@ -3355,8 +3380,8 @@ function DoctorBookingDirectoryContent() {
           patient_name,
           phone_number,
           status,
-          rating,
           priority,
+          rating,
           created_at,
           doctors (
             name,
@@ -3438,6 +3463,7 @@ function DoctorBookingDirectoryContent() {
           room_number: docInfo?.room_number || 'Room 1',
           booking_amount: 0,
           status: ticket.status,
+          priority: ticket.priority,
           created_at: ticket.created_at,
           doctor_id: ticket.doctor_id,
           rating: ticket.rating,
@@ -3493,6 +3519,7 @@ function DoctorBookingDirectoryContent() {
                 patient_name,
                 phone_number,
                 status,
+                priority,
                 rating,
                 created_at,
                 booking_fee_paid,
@@ -3540,6 +3567,7 @@ function DoctorBookingDirectoryContent() {
                 room_number: doctor?.room_number || 'Room 1',
                 booking_amount: Number(ownedTicket.booking_fee_paid || 0),
                 status,
+                priority: ownedTicket.priority,
                 created_at: ownedTicket.created_at,
                 doctor_id: ownedTicket.doctor_id || undefined,
                 slot_id: ownedTicket.slot_id || undefined,
@@ -3579,6 +3607,7 @@ function DoctorBookingDirectoryContent() {
             patient_name,
             phone_number,
             status,
+            priority,
             rating,
             created_at,
             booking_fee_paid,
@@ -3629,6 +3658,7 @@ function DoctorBookingDirectoryContent() {
             room_number: doctor?.room_number || 'Room 1',
             booking_amount: Number(ticket.booking_fee_paid || 0),
             status,
+            priority: ticket.priority,
             created_at: ticket.created_at,
             doctor_id: ticket.doctor_id || undefined,
             slot_id: ticket.slot_id || undefined,
@@ -3915,6 +3945,7 @@ function DoctorBookingDirectoryContent() {
   const confirmedTicketIsNextInLine = confirmedTicket?.status === 'waiting'
     && patientsAhead === 0
     && (confirmedTicketSlotPhase === 'active' || confirmedTicketSlotPhase === null);
+  const confirmedEstimatedWait = liveEstimatedWait;
   const printReceiptState = confirmedTicket
     && !isSharedTicketViewer
     && confirmedTicket.booking_amount > 0
@@ -4425,7 +4456,10 @@ function DoctorBookingDirectoryContent() {
                       ) : confirmedTicketWaitingAfterShift ? (
                         <strong className="text-slate-900">Shift completed</strong>
                       ) : (
-                        <>Est. Wait Time: <strong className="text-slate-900">~{patientsAhead * 10} minutes</strong></>
+                        <>
+                          Est. Wait Time: <strong className="text-slate-900">{confirmedEstimatedWait || (waitTimeUnavailable ? 'Unavailable' : 'Updating...')}</strong>
+                          <span className="ml-2 text-[10px] font-medium text-slate-500">Est. wait updates live</span>
+                        </>
                       )}
                     </span>
                   </div>

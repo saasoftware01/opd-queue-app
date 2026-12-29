@@ -69,6 +69,7 @@ import { readPushNotificationResponse } from '@/lib/push-notification-response';
 import IndianCityField from '@/app/components/IndianCityField';
 import VerifiedPhoneEditor from '@/app/components/VerifiedPhoneEditor';
 import { getCanonicalIndianCity } from '@/lib/indian-cities';
+import { getEstimatedWaitTime, type WaitTimeToken } from '@/lib/waitTime';
 
 interface ExtendedDoctor extends Doctor {
   slots: DoctorSlot[];
@@ -172,12 +173,18 @@ export default function ReceptionDeskPage() {
   );
 
   const [queueTickets, setQueueTickets] = useState<QueueTicket[]>([]);
+  const [waitTimeQueueTickets, setWaitTimeQueueTickets] = useState<QueueTicket[]>([]);
+  const [completedWaitTimeTokens, setCompletedWaitTimeTokens] = useState<WaitTimeToken[]>([]);
   const [skippedTickets, setSkippedTickets] = useState<QueueTicket[]>([]);
   const [currentPatient, setCurrentPatient] = useState<QueueTicket | null>(null);
   const [previousDayConsultation, setPreviousDayConsultation] = useState<QueueTicket | null>(null);
   const [activeReceptionSection, setActiveReceptionSection] = useState<'queue' | 'history'>('queue');
   const [todayCompletedCount, setTodayCompletedCount] = useState<number>(0);
   const [todayCollection, setTodayCollection] = useState<number>(0);
+  const waitTimeTokens = useMemo<WaitTimeToken[]>(() => [
+    ...waitTimeQueueTickets.filter((ticket) => ticket.status !== 'completed'),
+    ...completedWaitTimeTokens,
+  ], [completedWaitTimeTokens, waitTimeQueueTickets]);
   const [historyTickets, setHistoryTickets] = useState<QueueTicket[]>([]);
   const [historyStartDate, setHistoryStartDate] = useState(getClinicDateString());
   const [historyEndDate, setHistoryEndDate] = useState(getClinicDateString());
@@ -624,6 +631,8 @@ export default function ReceptionDeskPage() {
           setSelectedSlotId(targetDoctor ? getPreferredDoctorSlot(targetDoctor.slots)?.id || '' : '');
           if (!targetDoctor?.slots.length) {
             setQueueTickets([]);
+            setWaitTimeQueueTickets([]);
+            setCompletedWaitTimeTokens([]);
             setSkippedTickets([]);
             setCurrentPatient(null);
             setPreviousDayConsultation(null);
@@ -740,17 +749,35 @@ export default function ReceptionDeskPage() {
     try {
       const bookingDate = getClinicDateString();
 
-      const { data, error } = await supabase
-        .from('tickets')
-        .select('*, departments(name, code), doctor_slots(slot_name, start_time, end_time)')
-        .eq('doctor_id', docId)
-        .eq('slot_id', slotId)
-        .eq('booking_date', bookingDate)
-        .order('token_number', { ascending: true });
+      const [
+        { data, error },
+        { data: completedWaitTokens, error: completedWaitError },
+      ] = await Promise.all([
+        supabase
+          .from('tickets')
+          .select('*, departments(name, code), doctor_slots(slot_name, start_time, end_time)')
+          .eq('doctor_id', docId)
+          .eq('slot_id', slotId)
+          .eq('booking_date', bookingDate)
+          .order('token_number', { ascending: true }),
+        supabase
+          .from('tickets')
+          .select('status, token_number, priority, called_at, completed_at, created_at')
+          .eq('doctor_id', docId)
+          .eq('slot_id', slotId)
+          .eq('booking_date', bookingDate)
+          .eq('status', 'completed')
+          .not('called_at', 'is', null)
+          .not('completed_at', 'is', null)
+          .order('completed_at', { ascending: false, nullsFirst: false }),
+      ]);
 
       if (error) throw error;
+      if (completedWaitError) throw completedWaitError;
 
       const tickets: QueueTicket[] = (data as QueueTicket[]) || [];
+      setWaitTimeQueueTickets(tickets);
+      setCompletedWaitTimeTokens(completedWaitTokens || []);
 
       const { data: previousActive, error: previousActiveError } = await supabase
         .from('tickets')
@@ -1748,6 +1775,8 @@ export default function ReceptionDeskPage() {
                     setSelectedSlotId(doctor ? getPreferredDoctorSlot(doctor.slots)?.id || '' : '');
                     if (!doctor?.slots.length) {
                       setQueueTickets([]);
+                      setWaitTimeQueueTickets([]);
+                      setCompletedWaitTimeTokens([]);
                       setSkippedTickets([]);
                       setCurrentPatient(null);
                       setPreviousDayConsultation(null);
@@ -2160,7 +2189,14 @@ export default function ReceptionDeskPage() {
                 <div className="flex justify-between items-center">
                   <span className="text-xs text-slate-500 font-medium">Estimated Delay:</span>
                   <span className="text-sm font-bold text-slate-800">
-                    {queueTickets.length * 10} mins
+                    {getEstimatedWaitTime({
+                      ticket: queueTickets[queueTickets.length - 1]
+                        || (currentPatient?.booking_date === getClinicDateString(currentTime)
+                          ? currentPatient
+                          : { status: '' }),
+                      queueTokens: waitTimeTokens,
+                      now: currentTime,
+                    }) ?? '—'}
                   </span>
                 </div>
                 <div className="flex justify-between items-center">
@@ -2260,6 +2296,7 @@ export default function ReceptionDeskPage() {
               <thead className="bg-slate-50">
                 <tr>
                   <th className="px-6 py-3.5 text-left text-xs font-bold text-slate-500 uppercase">Pos</th>
+                  <th className="px-6 py-3.5 text-left text-xs font-bold text-slate-500 uppercase">Est. wait</th>
                   <th className="px-6 py-3.5 text-left text-xs font-bold text-slate-500 uppercase">Token</th>
                   <th className="px-6 py-3.5 text-left text-xs font-bold text-slate-500 uppercase">Patient Name</th>
                   <th className="px-6 py-3.5 text-left text-xs font-bold text-slate-500 uppercase">Age</th>
@@ -2273,13 +2310,13 @@ export default function ReceptionDeskPage() {
               <tbody className="bg-white divide-y divide-slate-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={9} className="py-12 text-center text-slate-400 text-sm">
+                    <td colSpan={10} className="py-12 text-center text-slate-400 text-sm">
                       Loading synchronized queue...
                     </td>
                   </tr>
                 ) : queueTickets.length === 0 && skippedTickets.length === 0 && !previousDayConsultation ? (
                   <tr>
-                    <td colSpan={9} className="py-12 text-center text-slate-400 text-sm">
+                    <td colSpan={10} className="py-12 text-center text-slate-400 text-sm">
                       No patients waiting in queue. Click <span className="font-bold text-blue-600">&quot;+ Add Walk-In&quot;</span> to register an offline patient.
                     </td>
                   </tr>
@@ -2292,6 +2329,15 @@ export default function ReceptionDeskPage() {
                     return (
                     <tr key={t.id} className={`hover:bg-slate-50/80 transition-colors ${isPreviousDayConsultation ? 'bg-rose-50/60' : isSkipped ? 'bg-amber-50/40' : ''}`}>
                       <td className="px-6 py-4 text-xs font-bold text-slate-400">{isSkipped || isPreviousDayConsultation ? '—' : waitingPosition + 1}</td>
+                      <td className="px-6 py-4 whitespace-nowrap text-xs font-semibold text-slate-600">
+                        {isSkipped || isPreviousDayConsultation
+                          ? '—'
+                          : getEstimatedWaitTime({
+                            ticket: t,
+                            queueTokens: waitTimeTokens,
+                            now: currentTime,
+                          }) ?? '—'}
+                      </td>
                       <td className="px-6 py-4 whitespace-nowrap">
                         <span className="px-3 py-1 bg-slate-100 text-slate-900 font-mono font-black text-sm rounded-lg border border-slate-200">
                           {t.token_code}

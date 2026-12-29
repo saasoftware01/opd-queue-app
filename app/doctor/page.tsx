@@ -23,6 +23,7 @@ import { formatDoctorSlotTiming, getPreferredDoctorSlot } from '@/lib/opd-schedu
 import { getErrorMessage } from '@/lib/error-message';
 import { readPushNotificationResponse } from '@/lib/push-notification-response';
 import SuccessToast from '@/app/components/SuccessToast';
+import { getEstimatedWaitTime, type WaitTimeToken } from '@/lib/waitTime';
 
 interface DoctorWithSlots extends Doctor {
   slots: DoctorSlot[];
@@ -43,7 +44,9 @@ export default function DoctorDashboardPage() {
   );
 
   const [queueTickets, setQueueTickets] = useState<Ticket[]>([]);
+  const [completedWaitTokens, setCompletedWaitTokens] = useState<WaitTimeToken[]>([]);
   const [currentPatient, setCurrentPatient] = useState<Ticket | null>(null);
+  const [waitTimeNow, setWaitTimeNow] = useState<Date | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [actionLoading, setActionLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
@@ -52,6 +55,13 @@ export default function DoctorDashboardPage() {
 
   const [showTransferModal, setShowTransferModal] = useState<boolean>(false);
   const [targetDeptId, setTargetDeptId] = useState<string>('');
+
+  useEffect(() => {
+    const refreshWaitTime = () => setWaitTimeNow(new Date());
+    refreshWaitTime();
+    const interval = window.setInterval(refreshWaitTime, 60_000);
+    return () => window.clearInterval(interval);
+  }, []);
 
   useEffect(() => {
     async function initData() {
@@ -105,18 +115,36 @@ export default function DoctorDashboardPage() {
   async function fetchQueue(docId: string, slotId: string, showLoading = true) {
     try {
       if (showLoading) setLoading(true);
-      const { data, error } = await supabase
-        .from('tickets')
-        .select('*, departments(*), doctors(*)')
-        .eq('doctor_id', docId)
-        .eq('slot_id', slotId)
-        .eq('booking_date', getClinicDateString())
-        .in('status', ['waiting', 'in-consultation'])
-        .order('token_number', { ascending: true });
+      const bookingDate = getClinicDateString();
+      const [
+        { data, error },
+        { data: completedTokens, error: completedError },
+      ] = await Promise.all([
+        supabase
+          .from('tickets')
+          .select('*, departments(*), doctors(*)')
+          .eq('doctor_id', docId)
+          .eq('slot_id', slotId)
+          .eq('booking_date', bookingDate)
+          .in('status', ['waiting', 'in-consultation'])
+          .order('token_number', { ascending: true }),
+        supabase
+          .from('tickets')
+          .select('status, token_number, priority, called_at, completed_at, created_at')
+          .eq('doctor_id', docId)
+          .eq('slot_id', slotId)
+          .eq('booking_date', bookingDate)
+          .eq('status', 'completed')
+          .not('called_at', 'is', null)
+          .not('completed_at', 'is', null)
+          .order('completed_at', { ascending: false, nullsFirst: false }),
+      ]);
 
       if (error) throw error;
+      if (completedError) throw completedError;
 
       const tickets = data || [];
+      setCompletedWaitTokens(completedTokens || []);
       
       const active = tickets.find(t => t.status === 'in-consultation');
       setCurrentPatient(active || null);
@@ -410,6 +438,7 @@ export default function DoctorDashboardPage() {
                 setSelectedSlotId(doctor ? getPreferredDoctorSlot(doctor.slots)?.id || '' : '');
                 if (!doctor?.slots.length) {
                   setQueueTickets([]);
+                  setCompletedWaitTokens([]);
                   setCurrentPatient(null);
                 }
               }}
@@ -627,6 +656,15 @@ export default function DoctorDashboardPage() {
                             </div>
                             <p className="text-xs text-slate-600 font-medium truncate max-w-[140px]">
                               {t.patient_name}
+                            </p>
+                            <p className="text-[10px] font-semibold text-slate-500">
+                              Est. wait: {waitTimeNow
+                                ? getEstimatedWaitTime({
+                                  ticket: t,
+                                  queueTokens: [...queueTickets, ...(currentPatient ? [currentPatient] : []), ...completedWaitTokens],
+                                  now: waitTimeNow,
+                                }) ?? '—'
+                                : 'Updating...'}
                             </p>
                           </div>
                         </div>
