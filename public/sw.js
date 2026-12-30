@@ -1,31 +1,49 @@
 self.addEventListener('push', (event) => {
-  if (!event.data) return;
-
-  const payload = event.data.json();
+  let payload = {};
+  if (event.data) {
+    try {
+      const decodedPayload = event.data.json();
+      payload = decodedPayload && typeof decodedPayload === 'object' ? decodedPayload : {};
+    } catch {
+      payload = { body: event.data.text() };
+    }
+  }
   const options = {
-    body: payload.body || 'Your token has been called.',
+    body: payload.body || 'You have an update about your token.',
     icon: '/favicon.ico',
     badge: '/favicon.ico',
-    tag: `opd-token-${payload.tokenNumber || 'called'}`,
+    tag: `opd-token-${payload.tokenNumber || payload.title || 'update'}`,
     silent: true,
     data: { url: payload.url || '/book' },
   };
 
-  event.waitUntil(self.registration.showNotification(payload.title || 'It’s your turn', options));
+  event.waitUntil(self.registration.showNotification(payload.title || 'Token update', options));
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const destination = new URL(event.notification.data?.url || '/book', self.location.origin).href;
+  let destination = new URL('/book', self.location.origin);
+  try {
+    const requestedUrl = new URL(event.notification.data?.url || '/book', self.location.origin);
+    if (requestedUrl.origin === self.location.origin) destination = requestedUrl;
+  } catch {
+    // Keep the safe tracker destination.
+  }
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
-      const existingClient = clients.find((client) => client.url.startsWith(self.location.origin));
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clients) => {
+      const existingClient = clients.find((client) => {
+        try {
+          return new URL(client.url).origin === self.location.origin;
+        } catch {
+          return false;
+        }
+      });
       if (existingClient) {
-        existingClient.navigate(destination);
+        await existingClient.navigate(destination.href);
         return existingClient.focus();
       }
-      return self.clients.openWindow(destination);
+      return self.clients.openWindow(destination.href);
     })
   );
 });

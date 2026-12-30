@@ -2437,7 +2437,9 @@ function DoctorBookingDirectoryContent() {
         ? 'granted'
         : await Notification.requestPermission();
       if (permission !== 'granted') {
-        setCallAlertMessage('Allow notifications in your browser to receive call alerts.');
+        setCallAlertMessage(permission === 'denied'
+          ? 'Notifications are blocked for this site. Allow them in your browser settings, then try again.'
+          : 'Allow notifications in your browser to receive call alerts.');
         return;
       }
 
@@ -2448,7 +2450,8 @@ function DoctorBookingDirectoryContent() {
         return;
       }
 
-      const registration = await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.register('/sw.js');
+      const registration = await navigator.serviceWorker.ready;
       const pushManager = registration.pushManager;
       let existingSubscription = await pushManager.getSubscription();
       if (existingSubscription && !pushSubscriptionMatchesVapidKey(existingSubscription, vapidPublicKey)) {
@@ -2544,6 +2547,33 @@ function DoctorBookingDirectoryContent() {
     } catch (error: unknown) {
       console.error('Disabling patient call alerts failed:', error);
       setCallAlertMessage(getErrorMessage(error, 'Could not disable call alerts.'));
+    } finally {
+      setCallAlertLoading(false);
+    }
+  };
+
+  const sendCallAlertTest = async () => {
+    setCallAlertLoading(true);
+    setCallAlertMessage('');
+
+    try {
+      if (!currentUser) throw new Error('Sign in to test call alerts.');
+      const { data: { session }, error: sessionError } = await patientSupabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!session?.access_token) throw new Error('Sign in again to test call alerts.');
+
+      const response = await fetch('/api/push/test', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      const result = await response.json() as { sent?: number; failed?: number; error?: string };
+      if (!response.ok) throw new Error(result.error || 'Unable to send a test notification.');
+      setCallAlertMessage(result.sent
+        ? `Test notification sent to ${result.sent} device(s).`
+        : 'No test notification was delivered. Check browser permission and push configuration.');
+    } catch (error: unknown) {
+      console.error('Testing patient call alerts failed:', error);
+      setCallAlertMessage(getErrorMessage(error, 'Could not send a test notification.'));
     } finally {
       setCallAlertLoading(false);
     }
@@ -4314,6 +4344,16 @@ function DoctorBookingDirectoryContent() {
                       <p className="px-3 pb-2 text-[10px] font-medium leading-4 text-slate-500" role="status">
                         {callAlertMessage}
                       </p>
+                    )}
+                    {callAlertsEnabled && process.env.NODE_ENV === 'development' && (
+                      <button
+                        type="button"
+                        onClick={() => void sendCallAlertTest()}
+                        disabled={callAlertLoading}
+                        className="mx-3 mb-2 rounded-lg border border-blue-100 px-2.5 py-1.5 text-[10px] font-bold text-blue-700 disabled:opacity-50"
+                      >
+                        Send test notification
+                      </button>
                     )}
                     <div className="my-1 border-t border-slate-100" />
                     <button

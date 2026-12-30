@@ -1092,23 +1092,25 @@ export default function ReceptionDeskPage() {
       }
 
       setSuccessMsg(`Called Token ${nextTicket.token_code} (${nextTicket.patient_name})`);
-      try {
-        const { data: { session }, error: sessionError } = await supabase.auth.getSession();
-        if (sessionError) throw sessionError;
-        if (!session?.access_token) throw new Error('Your staff session has expired.');
+      void (async () => {
+        try {
+          const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+          if (sessionError) throw sessionError;
+          if (!session?.access_token) throw new Error('Your staff session has expired.');
 
-        const pushResponse = await fetch('/api/push/called', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${session.access_token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ ticketId: nextTicket.id }),
-        });
-        await readPushNotificationResponse(pushResponse);
-      } catch (pushError: unknown) {
-        console.error('Patient call push notification failed:', pushError);
-      }
+          const pushResponse = await fetch('/api/push/called', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ticketId: nextTicket.id }),
+          });
+          await readPushNotificationResponse(pushResponse);
+        } catch (pushError: unknown) {
+          console.error('Patient call push notification failed:', pushError);
+        }
+      })();
       if (currentSlot) fetchDoctorQueue(currentDoctor.id, currentSlot.id);
     } catch (err: unknown) {
       setErrorMsg(getErrorMessage(err, 'Failed to call next patient'));
@@ -1160,6 +1162,25 @@ export default function ReceptionDeskPage() {
         .eq('id', currentPatient.id);
 
       if (error) throw error;
+
+      void (async () => {
+        try {
+          const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+          if (sessionError) throw sessionError;
+          if (!session?.access_token) throw new Error('Your staff session has expired.');
+          const response = await fetch('/api/push/completed', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ticketId: currentPatient.id }),
+          });
+          await readPushNotificationResponse(response);
+        } catch (pushError: unknown) {
+          console.error('Patient completion push notification failed:', pushError);
+        }
+      })();
 
       const recordedAmount = `₹${paidAmount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
       setSuccessMsg(`Consultation complete · ${currentPatient.token_code} · ${recordedAmount} recorded`);
@@ -1280,6 +1301,25 @@ export default function ReceptionDeskPage() {
 
       if (error) throw error;
 
+      void (async () => {
+        try {
+          const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+          if (sessionError) throw sessionError;
+          if (!session?.access_token) throw new Error('Your staff session has expired.');
+          const response = await fetch('/api/push/skipped', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ticketId: currentPatient.id }),
+          });
+          await readPushNotificationResponse(response);
+        } catch (pushError: unknown) {
+          console.error('Skipped-token push notification failed:', pushError);
+        }
+      })();
+
       setSuccessMsg(`Put Token ${currentPatient.token_code} on hold / skipped`);
       setCurrentPatient(null);
       setPreviousDayConsultation(null);
@@ -1313,6 +1353,7 @@ export default function ReceptionDeskPage() {
         .update({
           status: 'waiting',
           doctor_id: currentDoctor.id,
+          next_alert_sent_at: null,
         })
         .eq('id', ticket.id);
 

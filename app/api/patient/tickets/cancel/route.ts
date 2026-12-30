@@ -1,5 +1,9 @@
 import { PATIENT_CANCELLATION_CUTOFF_MESSAGE } from '@/lib/opd-booking-limits';
 import { authenticatePatientRequest, isPatientAuthFailure } from '@/lib/server/patient-auth';
+import {
+  sendPatientNextInLineNotification,
+  sendPatientTicketPushNotification,
+} from '@/lib/server/patient-push';
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -47,6 +51,16 @@ export async function POST(request: Request) {
         return Response.json({
           error: 'Paid cancellation wallet-credit support is not installed in Supabase. Apply migration 20261223000200_credit_paid_ticket_cancellations.sql.',
         }, { status: 503 });
+      }
+      try {
+        await sendPatientTicketPushNotification(auth.admin, body.ticket_id, 'cancelled');
+      } catch (error) {
+        console.error('[push] Token was cancelled, but its push notification failed:', error);
+      }
+      try {
+        await sendPatientNextInLineNotification(auth.admin, body.ticket_id);
+      } catch (error) {
+        console.error('[push] Next-in-line notification could not be sent after cancellation:', error);
       }
       return Response.json({
         result: 'cancelled',

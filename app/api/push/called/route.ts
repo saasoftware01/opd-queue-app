@@ -1,13 +1,12 @@
-import { sendNotification, setVapidDetails } from 'web-push';
 import { authenticatePushRequest, isClinicOwner, isPushAuthFailure } from '@/lib/server/push-auth';
+import {
+  sendPatientNextInLineNotification,
+  sendPatientTicketPushNotification,
+} from '@/lib/server/patient-push';
 
 export async function POST(request: Request) {
   const auth = await authenticatePushRequest(request);
   if (isPushAuthFailure(auth)) return auth.response;
-
-  const vapidPublicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
-  const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY;
-  const vapidSubject = process.env.VAPID_SUBJECT;
 
   let body: { ticketId?: unknown };
   try {
@@ -21,7 +20,7 @@ export async function POST(request: Request) {
 
   const { data: ticket, error: ticketError } = await auth.admin
     .from('tickets')
-    .select('id, token_code, doctor_id, status, called_at')
+    .select('id, doctor_id, status, called_at')
     .eq('id', body.ticketId)
     .maybeSingle();
 
@@ -52,85 +51,30 @@ export async function POST(request: Request) {
     return Response.json({ error: 'Unable to verify clinic access.' }, { status: 500 });
   }
 
-  const { data: subscriptions, error: subscriptionsError } = await auth.admin
-    .from('patient_push_subscriptions')
-    .select('endpoint, subscription')
-    .eq('ticket_id', ticket.id);
-
-  if (subscriptionsError) {
-    console.error('Patient push subscription lookup failed:', subscriptionsError);
-    return Response.json({ error: 'Unable to load patient alert subscriptions.' }, { status: 500 });
-  }
-  if (!subscriptions?.length) return Response.json({ sent: 0 });
-
-  if (!vapidPublicKey || !vapidPrivateKey || !vapidSubject) {
-    return Response.json({ error: 'Background push notifications are not configured.' }, { status: 503 });
-  }
-
-  try {
-    setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
-  } catch (error) {
-    console.error('Push VAPID configuration is invalid:', error);
-    const message = error instanceof Error ? error.message : '';
-    const errorMessage = message.toLowerCase().includes('subject')
-      ? 'VAPID_SUBJECT must be a valid mailto: address or https:// URL; do not use localhost as the subject.'
-      : message.toLowerCase().includes('public key')
-        ? 'NEXT_PUBLIC_VAPID_PUBLIC_KEY must be the URL-safe Base64 public key from the generated VAPID key pair.'
-        : message.toLowerCase().includes('private key')
-          ? 'VAPID_PRIVATE_KEY must be the URL-safe Base64 private key from the same generated VAPID key pair.'
-          : 'Check that the VAPID subject and generated public/private key pair are valid.';
-    return Response.json({ error: errorMessage }, { status: 500 });
-  }
-
   const { error: dispatchError } = await auth.admin
     .from('patient_push_dispatches')
     .insert({ ticket_id: ticket.id, called_at: ticket.called_at });
 
-  if (dispatchError?.code === '23505') {
-    return Response.json({ sent: 0, duplicate: true });
-  }
-  if (dispatchError) {
+  const duplicate = dispatchError?.code === '23505';
+  if (dispatchError && !duplicate) {
     console.error('Push dispatch claim failed:', dispatchError);
-    return Response.json({ error: 'Unable to reserve the patient alert.' }, { status: 500 });
   }
 
-  const payload = JSON.stringify({
-    title: 'It’s your turn',
-    body: `Token ${ticket.token_code} has been called. Please proceed to the consultation room.`,
-    tokenNumber: ticket.token_code,
-    url: '/book',
-  });
-
-  const results = await Promise.allSettled(
-    subscriptions.map(async (row) => {
-      try {
-        await sendNotification(row.subscription, payload);
-      } catch (error) {
-        const statusCode = typeof error === 'object' && error !== null && 'statusCode' in error
-          ? error.statusCode
-          : undefined;
-        if (statusCode === 404 || statusCode === 410) {
-          const { error: deleteError } = await auth.admin
-            .from('patient_push_subscriptions')
-            .delete()
-            .eq('ticket_id', ticket.id)
-            .eq('endpoint', row.endpoint);
-          if (deleteError) console.error('Expired push subscription cleanup failed:', deleteError);
-          return;
-        }
-        throw error;
-      }
-    })
-  );
-
-  const failedCount = results.filter((result) => result.status === 'rejected').length;
-  if (failedCount > 0) {
-    console.error(`Push delivery failed for ${failedCount} of ${subscriptions.length} device(s).`);
-    return Response.json(
-      { sent: subscriptions.length - failedCount, failed: failedCount },
-      { status: 502 }
-    );
+  let calledResult = { sent: 0, failed: dispatchError && !duplicate ? 1 : 0 };
+  if (!dispatchError) {
+    try {
+      calledResult = await sendPatientTicketPushNotification(auth.admin, ticket.id, 'called');
+    } catch (error) {
+      console.error('[push] Called-token notification could not be sent:', error);
+      calledResult.failed = 1;
+    }
   }
 
-  return Response.json({ sent: subscriptions.length });
+  try {
+    await sendPatientNextInLineNotification(auth.admin, ticket.id);
+  } catch (error) {
+    console.error('[push] Next-in-line notification could not be sent after call:', error);
+  }
+
+  return Response.json({ ...calledResult, ...(duplicate ? { duplicate: true } : {}) });
 }

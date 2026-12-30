@@ -14,6 +14,7 @@ import {
   getPatientWhatsAppPhone,
   sendTokenBookedWhatsAppTemplate,
 } from '@/lib/server/whatsapp-token-booked';
+import { sendPatientTicketPushNotification } from '@/lib/server/patient-push';
 
 interface BookingOrderPayload {
   doctor_id?: unknown;
@@ -329,6 +330,11 @@ export async function POST(request: Request) {
       if (!isRecord(bookingDecision.ticket)) {
         console.error('Free booking response did not contain a ticket.');
         return Response.json({ error: 'The free token could not be loaded.' }, { status: 500 });
+      }
+      try {
+        await sendPatientTicketPushNotification(auth.admin, String(bookingDecision.ticket.id), 'booked');
+      } catch (error) {
+        console.error('[push] Free token was booked, but its push notification failed:', error);
       }
       try {
         await sendTokenBookedWhatsAppTemplate(

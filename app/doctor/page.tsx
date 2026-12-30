@@ -275,38 +275,25 @@ export default function DoctorDashboardPage() {
       setCurrentPatient(nextTicket as Ticket);
 
       setSuccessMsg(`Called Token ${nextTicket.token_code} (${nextTicket.patient_name})`);
-      try {
-        const { data: { session }, error: sessionError } = await supabase.auth.getSession();
-        if (sessionError) throw sessionError;
-        if (!session?.access_token) throw new Error('Your staff session has expired.');
+      void (async () => {
+        try {
+          const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+          if (sessionError) throw sessionError;
+          if (!session?.access_token) throw new Error('Your staff session has expired.');
 
-        const pushResponse = await fetch('/api/push/called', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${session.access_token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ ticketId: nextTicket.id }),
-        });
-        const result = await readPushNotificationResponse(pushResponse);
-        if (result.duplicate) {
-          setErrorMsg(`Token ${nextTicket.token_code} was called, but its push alert was already processed.`);
-        } else if (result.sent === 0) {
-          setErrorMsg(
-            `Token ${nextTicket.token_code} was called successfully, but no patient device is subscribed for alerts. Enable Call alerts from the patient profile menu while this token is active.`
-          );
-        } else if (typeof result.sent === 'number') {
-          setSuccessMsg(
-            `Called Token ${nextTicket.token_code} (${nextTicket.patient_name}). Push submitted to ${result.sent} patient device(s).`
-          );
+          const pushResponse = await fetch('/api/push/called', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ticketId: nextTicket.id }),
+          });
+          await readPushNotificationResponse(pushResponse);
+        } catch (pushError: unknown) {
+          console.error('Patient call push notification failed:', pushError);
         }
-      } catch (pushError: unknown) {
-        console.error('Patient call push notification failed:', pushError);
-        setErrorMsg(
-          `Token ${nextTicket.token_code} was called successfully, but the patient background notification failed: ${getErrorMessage(pushError, 'Unknown push delivery error')}`
-        );
-      }
-
+      })();
       if (currentSlot) fetchQueue(currentDoctor.id, currentSlot.id);
     } catch (err: unknown) {
       setErrorMsg(getErrorMessage(err, 'Failed to call next patient'));
@@ -332,6 +319,25 @@ export default function DoctorDashboardPage() {
         .eq('id', currentPatient.id);
 
       if (error) throw error;
+
+      void (async () => {
+        try {
+          const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+          if (sessionError) throw sessionError;
+          if (!session?.access_token) throw new Error('Your staff session has expired.');
+          const response = await fetch('/api/push/completed', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ticketId: currentPatient.id }),
+          });
+          await readPushNotificationResponse(response);
+        } catch (pushError: unknown) {
+          console.error('Patient completion push notification failed:', pushError);
+        }
+      })();
 
       setSuccessMsg(`Completed consultation for ${currentPatient.token_code}`);
       setCurrentPatient(null);

@@ -18,6 +18,7 @@ import {
   sendTokenBookedWhatsAppTemplate,
 } from '@/lib/server/whatsapp-token-booked';
 import { isOnlineBookingPaused } from '@/lib/server/online-booking-pause';
+import { sendPatientTicketPushNotification } from '@/lib/server/patient-push';
 
 export class BookingPaymentError extends Error {
   constructor(message: string, readonly status: number) {
@@ -269,6 +270,12 @@ export async function completeRazorpayBookingPayment(
   }
 
   if (insertedTicket) {
+    try {
+      await sendPatientTicketPushNotification(admin, ticket.id, 'booked');
+    } catch (error) {
+      console.error('[push] Paid token was booked, but its push notification failed:', error);
+    }
+
     try {
       const { data: accountData, error: accountError } = await admin.auth.admin.getUserById(
         bookingPayment.patient_user_id
