@@ -24,7 +24,9 @@ to read the queue, so keep that key out of browser-exposed environment variables
 
 ## Patient Call Alerts Setup
 
-Apply the Supabase migration in `supabase/migrations/20261108000200_add_patient_call_alerts.sql`.
+Apply the Supabase migrations `supabase/migrations/20261108000200_add_patient_call_alerts.sql`
+`supabase/migrations/20261230000200_add_patient_push_devices.sql`, and
+`supabase/migrations/20261230000300_add_next_line_push_guard.sql`.
 Copy the VAPID public and private keys from `npx web-push generate-vapid-keys` into
 `NEXT_PUBLIC_VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`. Set `VAPID_SUBJECT` to a
 valid `mailto:` or website contact, and set `SUPABASE_SERVICE_ROLE_KEY` to the
@@ -32,9 +34,10 @@ project's server-only service role key. Never expose the service role key to the
 Use the public and private keys from the same generated pair, paste only the key values,
 and restart the development server after changing `.env.local`.
 
-Patients must sign in and turn on **Call alerts** in the profile menu. The preference
-is saved per account on that device and automatically applies to active tickets linked
-to the signed-in account; turning the toggle off removes it for that device.
+Patients must sign in and turn on **Call alerts** in the profile menu. The device
+subscription is saved for the signed-in account and applies to its active and future
+tokens; turning the toggle off removes it for that device. In development, use
+**Send test notification** below the toggle to verify delivery.
 The chime plays only on the reception device; the patient's mobile receives a silent push notification.
 Background push requires HTTPS, browser notification permission, and VAPID setup.
 On iOS, the patient portal must be added to the Home Screen for Web Push support.

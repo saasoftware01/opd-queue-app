@@ -16,6 +16,7 @@ import {
   CheckCircle2, 
   X,
   Clock,
+  LoaderCircle,
   UserCheck,
   SkipForward,
   PauseCircle,
@@ -165,8 +166,29 @@ export default function ReceptionDeskPage() {
     () => currentDoctor?.slots.find((slot) => slot.id === selectedSlotId) || null,
     [currentDoctor, selectedSlotId]
   );
+  const currentVisitDate = getClinicDateString(currentTime);
+  const currentOnlineBookingShift = currentSlot?.slot_name === 'Morning' || currentSlot?.slot_name === 'Evening'
+    ? currentSlot.slot_name
+    : null;
+  const [onlineBookingPauseByScope, setOnlineBookingPauseByScope] = useState<Record<string, boolean>>({});
+  const [onlineBookingPauseLoadErrors, setOnlineBookingPauseLoadErrors] = useState<Record<string, string>>({});
+  const [onlineBookingPauseUpdating, setOnlineBookingPauseUpdating] = useState(false);
+  const currentOnlineBookingPauseKey = currentDoctor?.clinic_id && currentOnlineBookingShift
+    ? `${currentDoctor.clinic_id}:${currentDoctor.id}:${currentVisitDate}:${currentOnlineBookingShift}`
+    : null;
+  const onlineBookingsPaused = currentOnlineBookingPauseKey
+    ? onlineBookingPauseByScope[currentOnlineBookingPauseKey] ?? null
+    : null;
+  const onlineBookingPauseLoadError = currentOnlineBookingPauseKey
+    ? onlineBookingPauseLoadErrors[currentOnlineBookingPauseKey] || ''
+    : '';
+  const onlineBookingPauseLoading = Boolean(
+    currentOnlineBookingPauseKey
+    && onlineBookingsPaused === null
+    && !onlineBookingPauseLoadError
+  );
   const currentSlotHasEnded = Boolean(
-    currentSlot && isDoctorSlotPastEnd(currentSlot, getClinicDateString(currentTime), currentTime)
+    currentSlot && isDoctorSlotPastEnd(currentSlot, currentVisitDate, currentTime)
   );
   const currentClinic = useMemo(
     () => clinics.find((clinic) => clinic.id === currentDoctor?.clinic_id) || null,
@@ -217,6 +239,7 @@ export default function ReceptionDeskPage() {
   const [newHolidayDate, setNewHolidayDate] = useState('');
   const [showLogoutModal, setShowLogoutModal] = useState<boolean>(false);
   const [showDoctorProfile, setShowDoctorProfile] = useState(false);
+  const [onlineBookingPauseIntent, setOnlineBookingPauseIntent] = useState<'pause' | 'resume' | null>(null);
   const [showDoctorEdit, setShowDoctorEdit] = useState(false);
   const [clinicName, setClinicName] = useState('');
   const [clinicCity, setClinicCity] = useState('');
@@ -557,6 +580,9 @@ export default function ReceptionDeskPage() {
         case 'pause-opd-title':
           setShowPauseModal(false);
           break;
+        case 'pause-online-bookings-title':
+          setOnlineBookingPauseIntent(null);
+          break;
         case 'token-slip-title':
           setSelectedTicketForPrint(null);
           break;
@@ -657,6 +683,78 @@ export default function ReceptionDeskPage() {
     if (!currentDoctor || !currentSlot) return;
     void fetchDoctorQueue(currentDoctor.id, currentSlot.id);
   }, [currentDoctor, currentSlot]);
+
+  useEffect(() => {
+    if (!currentDoctor?.clinic_id || !currentSlot || !currentOnlineBookingShift || !currentOnlineBookingPauseKey) {
+      return;
+    }
+
+    let isActive = true;
+    const scopeKey = currentOnlineBookingPauseKey;
+
+    const loadPauseState = async () => {
+      const { data, error } = await supabase
+        .from('online_booking_pauses')
+        .select('shift')
+        .eq('clinic_id', currentDoctor.clinic_id)
+        .eq('doctor_id', currentDoctor.id)
+        .eq('visit_date', currentVisitDate)
+        .eq('shift', currentOnlineBookingShift)
+        .maybeSingle();
+
+      if (error) throw error;
+      if (!isActive) return;
+      setOnlineBookingPauseByScope((previous) => ({
+        ...previous,
+        [scopeKey]: Boolean(data),
+      }));
+      setOnlineBookingPauseLoadErrors((previous) => {
+        const next = { ...previous };
+        delete next[scopeKey];
+        return next;
+      });
+    };
+
+    void loadPauseState().catch((error: unknown) => {
+      console.error('Online booking pause state could not be loaded:', error);
+      if (!isActive) return;
+      setOnlineBookingPauseLoadErrors((previous) => ({
+        ...previous,
+        [scopeKey]: 'Unable to verify online booking status.',
+      }));
+    });
+
+    const channel = supabase
+      .channel(`online-booking-pause-${currentDoctor.id}-${currentVisitDate}-${currentOnlineBookingShift}`)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'online_booking_pauses',
+        filter: `doctor_id=eq.${currentDoctor.id}`,
+      }, (payload) => {
+        const pause = payload.eventType === 'DELETE' ? payload.old : payload.new;
+        if (
+          pause.clinic_id !== currentDoctor.clinic_id
+          || pause.visit_date !== currentVisitDate
+          || pause.shift !== currentOnlineBookingShift
+        ) return;
+        setOnlineBookingPauseByScope((previous) => ({
+          ...previous,
+          [scopeKey]: payload.eventType !== 'DELETE',
+        }));
+        setOnlineBookingPauseLoadErrors((previous) => {
+          const next = { ...previous };
+          delete next[scopeKey];
+          return next;
+        });
+      })
+      .subscribe();
+
+    return () => {
+      isActive = false;
+      supabase.removeChannel(channel);
+    };
+  }, [currentDoctor, currentSlot, currentVisitDate, currentOnlineBookingShift, currentOnlineBookingPauseKey]);
 
   useEffect(() => {
     let clockTimeout: number;
@@ -994,23 +1092,25 @@ export default function ReceptionDeskPage() {
       }
 
       setSuccessMsg(`Called Token ${nextTicket.token_code} (${nextTicket.patient_name})`);
-      try {
-        const { data: { session }, error: sessionError } = await supabase.auth.getSession();
-        if (sessionError) throw sessionError;
-        if (!session?.access_token) throw new Error('Your staff session has expired.');
+      void (async () => {
+        try {
+          const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+          if (sessionError) throw sessionError;
+          if (!session?.access_token) throw new Error('Your staff session has expired.');
 
-        const pushResponse = await fetch('/api/push/called', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${session.access_token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ ticketId: nextTicket.id }),
-        });
-        await readPushNotificationResponse(pushResponse);
-      } catch (pushError: unknown) {
-        console.error('Patient call push notification failed:', pushError);
-      }
+          const pushResponse = await fetch('/api/push/called', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ticketId: nextTicket.id }),
+          });
+          await readPushNotificationResponse(pushResponse);
+        } catch (pushError: unknown) {
+          console.error('Patient call push notification failed:', pushError);
+        }
+      })();
       if (currentSlot) fetchDoctorQueue(currentDoctor.id, currentSlot.id);
     } catch (err: unknown) {
       setErrorMsg(getErrorMessage(err, 'Failed to call next patient'));
@@ -1062,6 +1162,25 @@ export default function ReceptionDeskPage() {
         .eq('id', currentPatient.id);
 
       if (error) throw error;
+
+      void (async () => {
+        try {
+          const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+          if (sessionError) throw sessionError;
+          if (!session?.access_token) throw new Error('Your staff session has expired.');
+          const response = await fetch('/api/push/completed', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ticketId: currentPatient.id }),
+          });
+          await readPushNotificationResponse(response);
+        } catch (pushError: unknown) {
+          console.error('Patient completion push notification failed:', pushError);
+        }
+      })();
 
       const recordedAmount = `₹${paidAmount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
       setSuccessMsg(`Consultation complete · ${currentPatient.token_code} · ${recordedAmount} recorded`);
@@ -1182,6 +1301,25 @@ export default function ReceptionDeskPage() {
 
       if (error) throw error;
 
+      void (async () => {
+        try {
+          const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+          if (sessionError) throw sessionError;
+          if (!session?.access_token) throw new Error('Your staff session has expired.');
+          const response = await fetch('/api/push/skipped', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ticketId: currentPatient.id }),
+          });
+          await readPushNotificationResponse(response);
+        } catch (pushError: unknown) {
+          console.error('Skipped-token push notification failed:', pushError);
+        }
+      })();
+
       setSuccessMsg(`Put Token ${currentPatient.token_code} on hold / skipped`);
       setCurrentPatient(null);
       setPreviousDayConsultation(null);
@@ -1215,6 +1353,7 @@ export default function ReceptionDeskPage() {
         .update({
           status: 'waiting',
           doctor_id: currentDoctor.id,
+          next_alert_sent_at: null,
         })
         .eq('id', ticket.id);
 
@@ -1401,6 +1540,96 @@ export default function ReceptionDeskPage() {
       setActionLoading(false);
     }
   };
+
+  const handleToggleOnlineBookings = () => {
+    if (
+      !currentDoctor
+      || !currentSlot
+      || !currentOnlineBookingShift
+      || !currentOnlineBookingPauseKey
+      || onlineBookingsPaused === null
+    ) return;
+
+    setShowDoctorProfile(false);
+    setOnlineBookingPauseIntent(onlineBookingsPaused ? 'resume' : 'pause');
+  };
+
+  const confirmOnlineBookingPauseToggle = async () => {
+    if (
+      !currentDoctor
+      || !currentOnlineBookingShift
+      || !currentOnlineBookingPauseKey
+      || !onlineBookingPauseIntent
+    ) return;
+
+    const scopeKey = currentOnlineBookingPauseKey;
+    const shouldPause = onlineBookingPauseIntent === 'pause';
+    const actionLabel = shouldPause ? 'Pause' : 'Resume';
+    setOnlineBookingPauseUpdating(true);
+    try {
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!session?.access_token) throw new Error('Your staff session has expired. Sign in again.');
+
+      const response = await fetch('/api/reception/online-booking-pause', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${session.access_token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          doctor_id: currentDoctor.id,
+          visit_date: currentVisitDate,
+          shift: currentOnlineBookingShift,
+          paused: shouldPause,
+        }),
+      });
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const message = typeof result === 'object' && result !== null && 'error' in result
+          && typeof result.error === 'string'
+          ? result.error
+          : `Unable to ${actionLabel.toLowerCase()} online bookings.`;
+        throw new Error(message);
+      }
+
+      setOnlineBookingPauseByScope((previous) => ({
+        ...previous,
+        [scopeKey]: shouldPause,
+      }));
+      setOnlineBookingPauseLoadErrors((previous) => {
+        const next = { ...previous };
+        delete next[scopeKey];
+        return next;
+      });
+      setSuccessMsg(shouldPause
+        ? `Online bookings paused for the ${currentOnlineBookingShift} shift.`
+        : `Online bookings resumed for the ${currentOnlineBookingShift} shift.`);
+      setOnlineBookingPauseIntent(null);
+    } catch (error: unknown) {
+      const message = getErrorMessage(error, 'Unable to update online booking status.');
+      setOnlineBookingPauseLoadErrors((previous) => ({
+        ...previous,
+        [scopeKey]: message,
+      }));
+      setErrorMsg(message);
+    } finally {
+      setOnlineBookingPauseUpdating(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!onlineBookingPauseIntent || onlineBookingPauseUpdating) return;
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setOnlineBookingPauseIntent(null);
+    };
+
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [onlineBookingPauseIntent, onlineBookingPauseUpdating]);
 
   const openDoctorEdit = async () => {
     if (!currentDoctor) return;
@@ -1923,6 +2152,27 @@ export default function ReceptionDeskPage() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => void handleToggleOnlineBookings()}
+                      disabled={!currentOnlineBookingShift || onlineBookingPauseLoading || onlineBookingPauseUpdating || onlineBookingsPaused === null}
+                      title={currentOnlineBookingShift
+                        ? `Pause or resume online bookings for the ${currentOnlineBookingShift} shift`
+                        : 'Select the Morning or Evening shift to manage online bookings'}
+                      className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left text-xs font-bold text-slate-600 transition-colors hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+                        {onlineBookingsPaused
+                          ? <PlayCircle className="h-4 w-4" />
+                          : <PauseCircle className="h-4 w-4" />}
+                      </span>
+                      <span>{onlineBookingsPaused ? 'Resume Online Bookings' : 'Pause Online Bookings'}</span>
+                    </button>
+                    {onlineBookingPauseLoadError && (
+                      <p role="status" className="px-3 text-[11px] font-semibold text-rose-600">
+                        {onlineBookingPauseLoadError}
+                      </p>
+                    )}
+                    <button
+                      type="button"
                       onClick={() => {
                         setClinicQrDataUrl('');
                         setClinicQrError('');
@@ -2271,8 +2521,15 @@ export default function ReceptionDeskPage() {
                 )}
                 <div className="flex justify-between items-center">
                   <span className="text-xs text-slate-500 font-medium">Status:</span>
-                  <span className={`text-xs font-black px-2 py-0.5 rounded-full ${isOpdPaused ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
-                    {isOpdPaused ? 'Paused' : 'Active Live'}
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold leading-4 whitespace-nowrap ${isOpdPaused ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                      {isOpdPaused ? 'Paused' : 'Active Live'}
+                    </span>
+                    {onlineBookingsPaused && (
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold leading-4 whitespace-nowrap bg-blue-100 text-blue-800">
+                        Bookings Paused
+                      </span>
+                    )}
                   </span>
                 </div>
               </div>
@@ -3948,6 +4205,78 @@ export default function ReceptionDeskPage() {
               </div>
             </div>
           </div>
+        </div>
+      )}
+      {onlineBookingPauseIntent && currentOnlineBookingShift && (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !onlineBookingPauseUpdating) {
+              setOnlineBookingPauseIntent(null);
+            }
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pause-online-bookings-title"
+            aria-busy={onlineBookingPauseUpdating}
+            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+          >
+            <div className="flex flex-col items-center text-center">
+              <div className={`flex h-10 w-10 items-center justify-center rounded-xl ${
+                onlineBookingPauseIntent === 'pause'
+                  ? 'bg-amber-50 text-amber-600'
+                  : 'bg-emerald-50 text-emerald-600'
+              }`}>
+                {onlineBookingPauseIntent === 'pause'
+                  ? <PauseCircle className="h-5 w-5" />
+                  : <PlayCircle className="h-5 w-5" />}
+              </div>
+              <div className="mt-4">
+                <h2 id="pause-online-bookings-title" className="text-base font-bold text-slate-900">
+                  {onlineBookingPauseIntent === 'pause'
+                    ? 'Pause online bookings?'
+                    : 'Resume online bookings?'}
+                </h2>
+                <p className="mt-2 text-xs leading-5 text-slate-500">
+                  {onlineBookingPauseIntent === 'pause'
+                    ? `New online bookings for the ${currentOnlineBookingShift} shift today will be paused. Existing patients and counter walk-ins will not be affected.`
+                    : `Patients will be able to book new online tokens for the ${currentOnlineBookingShift} shift again.`}
+                </p>
+              </div>
+            </div>
+            {onlineBookingPauseLoadError && (
+              <p role="alert" className="mt-4 rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                {onlineBookingPauseLoadError}
+              </p>
+            )}
+            <div className="mt-6 flex justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => setOnlineBookingPauseIntent(null)}
+                disabled={onlineBookingPauseUpdating}
+                className="cursor-pointer rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmOnlineBookingPauseToggle()}
+                disabled={onlineBookingPauseUpdating}
+                className={`inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-md disabled:cursor-not-allowed disabled:opacity-50 ${
+                  onlineBookingPauseIntent === 'pause'
+                    ? 'bg-blue-600 hover:bg-blue-700'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                {onlineBookingPauseUpdating && <LoaderCircle className="h-4 w-4 animate-spin" />}
+                {onlineBookingPauseUpdating
+                  ? onlineBookingPauseIntent === 'pause' ? 'Pausing...' : 'Resuming...'
+                  : onlineBookingPauseIntent === 'pause' ? 'Yes, Pause' : 'Yes, Resume'}
+              </button>
+            </div>
+          </section>
         </div>
       )}
       <LogoutConfirmModal

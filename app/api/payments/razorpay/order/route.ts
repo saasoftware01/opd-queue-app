@@ -8,11 +8,13 @@ import {
 } from '@/lib/opd-booking-limits';
 import { authenticatePatientRequest, isPatientAuthFailure } from '@/lib/server/patient-auth';
 import { isWithinClinicGeofence } from '@/lib/clinic-geofence';
+import { isOnlineBookingPaused } from '@/lib/server/online-booking-pause';
 import { getRazorpayConfiguration, razorpayRequest } from '@/lib/server/razorpay';
 import {
   getPatientWhatsAppPhone,
   sendTokenBookedWhatsAppTemplate,
 } from '@/lib/server/whatsapp-token-booked';
+import { sendPatientTicketPushNotification } from '@/lib/server/patient-push';
 
 interface BookingOrderPayload {
   doctor_id?: unknown;
@@ -221,6 +223,16 @@ export async function POST(request: Request) {
     if (!clinic || clinic.is_listed === false) {
       return Response.json({ error: 'This clinic is not available for online booking.' }, { status: 400 });
     }
+    if (await isOnlineBookingPaused(auth.admin, {
+      clinicId: doctor.clinic_id,
+      doctorId: doctor.id,
+      visitDate: bookingDate,
+      shift: slot.slot_name,
+    })) {
+      return Response.json({
+        error: `Online bookings are paused for the ${slot.slot_name} shift. Select another shift or contact the clinic.`,
+      }, { status: 409 });
+    }
     if (bookingSource === 'clinic_qr_walkin') {
       const visitorLatitude = parseCoordinate(userLat ?? location_latitude, -90, 90);
       const visitorLongitude = parseCoordinate(userLng ?? location_longitude, -180, 180);
@@ -318,6 +330,11 @@ export async function POST(request: Request) {
       if (!isRecord(bookingDecision.ticket)) {
         console.error('Free booking response did not contain a ticket.');
         return Response.json({ error: 'The free token could not be loaded.' }, { status: 500 });
+      }
+      try {
+        await sendPatientTicketPushNotification(auth.admin, String(bookingDecision.ticket.id), 'booked');
+      } catch (error) {
+        console.error('[push] Free token was booked, but its push notification failed:', error);
       }
       try {
         await sendTokenBookedWhatsAppTemplate(

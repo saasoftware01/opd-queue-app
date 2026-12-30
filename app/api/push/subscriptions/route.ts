@@ -39,7 +39,7 @@ export async function POST(request: Request) {
     return Response.json({ error: 'A valid push subscription is required.' }, { status: 400 });
   }
 
-  let ticketIds: string[];
+  let attached: number;
   if (ticketId) {
     const { data: ticket, error: ticketError } = await auth.admin
       .from('tickets')
@@ -59,7 +59,7 @@ export async function POST(request: Request) {
     if (!['waiting', 'in-consultation'].includes(ticket.status)) {
       return Response.json({ error: 'Alerts are only available for active tickets.' }, { status: 409 });
     }
-    ticketIds = [ticketId];
+    attached = 1;
   } else {
     const { data: tickets, error: ticketsError } = await auth.admin
       .from('tickets')
@@ -72,28 +72,23 @@ export async function POST(request: Request) {
       return Response.json({ error: 'Unable to load your active tickets for alerts.' }, { status: 500 });
     }
 
-    ticketIds = (tickets || []).map((ticket) => ticket.id);
-    if (ticketIds.length === 0) return Response.json({ success: true, attached: 0 });
+    attached = tickets?.length || 0;
   }
 
   const { error: saveError } = await auth.admin
-    .from('patient_push_subscriptions')
-    .upsert(
-      ticketIds.map((activeTicketId) => ({
-        ticket_id: activeTicketId,
-        user_id: auth.user.id,
-        endpoint,
-        subscription,
-      })),
-      { onConflict: 'ticket_id,endpoint' }
-    );
+    .from('patient_push_devices')
+    .upsert({
+      user_id: auth.user.id,
+      endpoint,
+      subscription,
+    }, { onConflict: 'user_id,endpoint' });
 
   if (saveError) {
     console.error('Push subscription save failed:', saveError);
     return Response.json({ error: 'Unable to save call alerts for this device.' }, { status: 500 });
   }
 
-  return Response.json({ success: true, attached: ticketIds.length });
+  return Response.json({ success: true, attached });
 }
 
 export async function DELETE(request: Request) {
@@ -110,6 +105,16 @@ export async function DELETE(request: Request) {
   if (typeof body.endpoint !== 'string' || !body.endpoint.startsWith('https://')
     || (body.ticketId !== undefined && typeof body.ticketId !== 'string')) {
     return Response.json({ error: 'A valid push endpoint is required.' }, { status: 400 });
+  }
+
+  const { error: deviceDeleteError } = await auth.admin
+    .from('patient_push_devices')
+    .delete()
+    .eq('user_id', auth.user.id)
+    .eq('endpoint', body.endpoint);
+  if (deviceDeleteError) {
+    console.error('Push device deletion failed:', deviceDeleteError);
+    return Response.json({ error: 'Unable to disable alerts for this device.' }, { status: 500 });
   }
 
   let deletion = auth.admin
