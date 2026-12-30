@@ -8,6 +8,7 @@ import {
 } from '@/lib/opd-booking-limits';
 import { authenticatePatientRequest, isPatientAuthFailure } from '@/lib/server/patient-auth';
 import { isWithinClinicGeofence } from '@/lib/clinic-geofence';
+import { isOnlineBookingPaused } from '@/lib/server/online-booking-pause';
 import { getRazorpayConfiguration, razorpayRequest } from '@/lib/server/razorpay';
 import {
   getPatientWhatsAppPhone,
@@ -220,6 +221,16 @@ export async function POST(request: Request) {
     }
     if (!clinic || clinic.is_listed === false) {
       return Response.json({ error: 'This clinic is not available for online booking.' }, { status: 400 });
+    }
+    if (await isOnlineBookingPaused(auth.admin, {
+      clinicId: doctor.clinic_id,
+      doctorId: doctor.id,
+      visitDate: bookingDate,
+      shift: slot.slot_name,
+    })) {
+      return Response.json({
+        error: `Online bookings are paused for the ${slot.slot_name} shift. Select another shift or contact the clinic.`,
+      }, { status: 409 });
     }
     if (bookingSource === 'clinic_qr_walkin') {
       const visitorLatitude = parseCoordinate(userLat ?? location_latitude, -90, 90);

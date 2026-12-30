@@ -282,13 +282,15 @@ function isBookingSlotUnavailable(
   doctor: DoctorDirectoryItem,
   slot: DoctorSlot,
   bookingDate: string,
-  currentTime: Date
+  currentTime: Date,
+  onlineBookingPausedShifts: readonly string[] = []
 ) {
   const clinicClosed = doctor.opd_holiday_dates.includes(bookingDate)
     || doctor.weekly_off_days.includes(getWeekdayForClinicDate(bookingDate));
   return clinicClosed
     || isDoctorSlotPastEnd(slot, bookingDate, currentTime)
-    || doctor.opd_status === 'PAUSED';
+    || doctor.opd_status === 'PAUSED'
+    || onlineBookingPausedShifts.includes(slot.slot_name);
 }
 
 interface ConfirmedTicket {
@@ -753,6 +755,7 @@ function DoctorBookingDirectoryContent() {
   );
 
   const [doctors, setDoctors] = useState<DoctorDirectoryItem[]>([]);
+  const [onlineBookingPausedShifts, setOnlineBookingPausedShifts] = useState<Record<string, string[]>>({});
   const [loading, setLoading] = useState(true);
   const [directoryRefreshKey, setDirectoryRefreshKey] = useState(0);
   const [queueRefreshFailed, setQueueRefreshFailed] = useState(false);
@@ -784,6 +787,12 @@ function DoctorBookingDirectoryContent() {
   const selectedBookingSlot = selectedDoctor?.slots.find(
     (slot) => slot.id === selectedSlotId && slot.is_active
   ) || null;
+  const selectedDoctorPausedShifts = selectedDoctor
+    ? onlineBookingPausedShifts[selectedDoctor.id] || []
+    : [];
+  const isSelectedBookingSlotOnlinePaused = Boolean(
+    selectedBookingSlot && selectedDoctorPausedShifts.includes(selectedBookingSlot.slot_name)
+  );
   const isSelectedBookingSlotPastEnd = Boolean(
     selectedBookingSlot
     && isDoctorSlotPastEnd(selectedBookingSlot, bookingDate, currentTime)
@@ -792,7 +801,13 @@ function DoctorBookingDirectoryContent() {
     selectedDoctor
     && selectedDoctor.slots.length > 0
     && selectedDoctor.slots.every((slot) =>
-      isBookingSlotUnavailable(selectedDoctor, slot, bookingDate, currentTime)
+      isBookingSlotUnavailable(
+        selectedDoctor,
+        slot,
+        bookingDate,
+        currentTime,
+        onlineBookingPausedShifts[selectedDoctor.id] || []
+      )
     )
   );
   const isSelectedBookingSlotUnavailable = !selectedBookingSlot
@@ -800,7 +815,8 @@ function DoctorBookingDirectoryContent() {
       selectedDoctor,
       selectedBookingSlot,
       bookingDate,
-      currentTime
+      currentTime,
+      selectedDoctorPausedShifts
     ));
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -2633,7 +2649,7 @@ function DoctorBookingDirectoryContent() {
       try {
         if (directoryRefreshKey === 0) setLoading(true);
         // Safe parallel queries using allSettled so one table never breaks the others
-        const [docRes, clinicsRes, deptsRes, slotsRes, metricsRes] = await Promise.allSettled([
+        const [docRes, clinicsRes, deptsRes, slotsRes, metricsRes, bookingPausesRes] = await Promise.allSettled([
           patientSupabase.from('doctors').select('*').order('created_at', { ascending: false }),
           patientSupabase.from('clinics').select('id, name, city, address'),
           patientSupabase.from('departments').select('id, name'),
@@ -2643,7 +2659,11 @@ function DoctorBookingDirectoryContent() {
             .eq('is_active', true),
           patientSupabase
             .from('doctor_public_metrics')
-            .select('doctor_id, waiting_count, average_rating')
+            .select('doctor_id, waiting_count, average_rating'),
+          patientSupabase
+            .from('online_booking_pauses')
+            .select('doctor_id, shift')
+            .eq('visit_date', bookingDate)
         ]);
 
         const docData: DoctorDirectoryRecord[] = docRes.status === 'fulfilled' && docRes.value.data ? docRes.value.data : [];
@@ -2659,14 +2679,23 @@ function DoctorBookingDirectoryContent() {
           if (isMounted) setQueueRefreshFailed(true);
           throw metricsRes.value.error;
         }
+        if (bookingPausesRes.status === 'rejected') throw bookingPausesRes.reason;
+        if (bookingPausesRes.value.error) throw bookingPausesRes.value.error;
         const slotsData: DoctorSlot[] = slotsRes.value.data || [];
         const publicMetrics = (metricsRes.value.data || []) as PublicDoctorMetric[];
+        const pausedShiftsByDoctor: Record<string, string[]> = {};
+        (bookingPausesRes.value.data || []).forEach((pause) => {
+          const shifts = pausedShiftsByDoctor[pause.doctor_id] || [];
+          if (!shifts.includes(pause.shift)) shifts.push(pause.shift);
+          pausedShiftsByDoctor[pause.doctor_id] = shifts;
+        });
 
         if (!isMounted) return;
         setQueueRefreshFailed(false);
 
         if (docData.length === 0) {
           setDoctors([]);
+          setOnlineBookingPausedShifts({});
           setLoading(false);
           return;
         }
@@ -2741,6 +2770,7 @@ function DoctorBookingDirectoryContent() {
         if (scheduleChanged) setScheduleUpdateToast('OPD schedule updated successfully.');
 
         setDoctors(formatted);
+        setOnlineBookingPausedShifts(pausedShiftsByDoctor);
 
         if (urlDoctorId) {
           const matched = formatted.find(d => d.id === urlDoctorId);
@@ -2762,7 +2792,7 @@ function DoctorBookingDirectoryContent() {
     return () => {
       isMounted = false;
     };
-  }, [urlDoctorId, urlClinicId, directoryRefreshKey]);
+  }, [urlDoctorId, urlClinicId, directoryRefreshKey, bookingDate]);
 
   useEffect(() => {
     let refreshTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -2818,6 +2848,25 @@ function DoctorBookingDirectoryContent() {
         if (refreshTimeout) clearTimeout(refreshTimeout);
         refreshTimeout = setTimeout(() => setDirectoryRefreshKey((key) => key + 1), 200);
       })
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'online_booking_pauses',
+        filter: `visit_date=eq.${bookingDate}`,
+      }, (payload) => {
+        const pause = payload.eventType === 'DELETE' ? payload.old : payload.new;
+        if (typeof pause.doctor_id !== 'string' || typeof pause.shift !== 'string') return;
+
+        setOnlineBookingPausedShifts((previous) => {
+          const shifts = new Set(previous[pause.doctor_id] || []);
+          if (payload.eventType === 'DELETE') shifts.delete(pause.shift);
+          else shifts.add(pause.shift);
+          const next = { ...previous };
+          if (shifts.size > 0) next[pause.doctor_id] = [...shifts];
+          else delete next[pause.doctor_id];
+          return next;
+        });
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tickets' }, () => {
         scheduleMetricsRefresh();
       })
@@ -2855,7 +2904,7 @@ function DoctorBookingDirectoryContent() {
       if (metricRefreshTimeout) clearTimeout(metricRefreshTimeout);
       void patientSupabase.removeChannel(channel);
     };
-  }, []);
+  }, [bookingDate]);
 
   // 2. Realtime Live Queue Tracker for the confirmed ticket
   const confirmedTicketId = confirmedTicket?.id;
@@ -3155,6 +3204,9 @@ function DoctorBookingDirectoryContent() {
       const selectedSlot = selectedDoctor.slots.find((slot) => slot.id === selectedSlotId && slot.is_active);
       if (!selectedSlot) {
         throw new Error('Select an available OPD slot before booking.');
+      }
+      if ((onlineBookingPausedShifts[selectedDoctor.id] || []).includes(selectedSlot.slot_name)) {
+        throw new Error(`Online bookings are paused for the ${selectedSlot.slot_name} shift. Select another shift or contact the clinic.`);
       }
       const today = getClinicDateString();
       if (bookingDate < today) {
@@ -5803,11 +5855,12 @@ function DoctorBookingDirectoryContent() {
                         selectedDoctor,
                         slot,
                         bookingDate,
-                        currentTime
+                        currentTime,
+                        selectedDoctorPausedShifts
                       );
                       return (
                         <option key={slot.id} value={slot.id} disabled={unavailable}>
-                          {slot.slot_name} ({formatDoctorSlotTiming(slot)})
+                          {slot.slot_name} ({formatDoctorSlotTiming(slot)}){selectedDoctorPausedShifts.includes(slot.slot_name) ? ' · Online bookings paused' : ''}
                         </option>
                       );
                     })}
@@ -5827,6 +5880,11 @@ function DoctorBookingDirectoryContent() {
               {isSelectedBookingSlotPastEnd && (
                 <p role="status" className="text-xs font-semibold text-amber-700">
                   This OPD slot has ended. Select another available slot to continue.
+                </p>
+              )}
+              {isSelectedBookingSlotOnlinePaused && (
+                <p role="status" className="text-xs font-semibold text-blue-700">
+                  Online bookings are paused for this shift. Select another shift or contact the clinic.
                 </p>
               )}
               <div>

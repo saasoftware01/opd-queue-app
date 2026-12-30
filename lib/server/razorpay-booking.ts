@@ -17,6 +17,7 @@ import {
   getPatientWhatsAppPhone,
   sendTokenBookedWhatsAppTemplate,
 } from '@/lib/server/whatsapp-token-booked';
+import { isOnlineBookingPaused } from '@/lib/server/online-booking-pause';
 
 export class BookingPaymentError extends Error {
   constructor(message: string, readonly status: number) {
@@ -72,6 +73,43 @@ export async function completeRazorpayBookingPayment(
     throw new BookingPaymentError('A different payment is already linked to this booking.', 409);
   }
 
+  const { data: existingTicket, error: existingTicketError } = await admin
+    .from('tickets')
+    .select('id')
+    .eq('booking_payment_id', bookingPayment.id)
+    .maybeSingle();
+  if (existingTicketError) {
+    console.error('Existing paid booking ticket lookup failed:', existingTicketError);
+    throw new BookingPaymentError('Unable to verify this booking payment.', 500);
+  }
+  let onlineBookingsPaused = false;
+  if (!existingTicket) {
+    const { data: slot, error: slotError } = await admin
+      .from('doctor_slots')
+      .select('slot_name')
+      .eq('id', bookingPayment.slot_id)
+      .eq('doctor_id', bookingPayment.doctor_id)
+      .maybeSingle();
+    if (slotError) {
+      console.error('Paid booking shift lookup failed:', slotError);
+      throw new BookingPaymentError('Unable to verify the booking shift.', 503);
+    }
+    if (!slot) {
+      throw new BookingPaymentError('The selected booking shift is no longer available.', 409);
+    }
+    try {
+      onlineBookingsPaused = await isOnlineBookingPaused(admin, {
+        clinicId: bookingPayment.clinic_id,
+        doctorId: bookingPayment.doctor_id,
+        visitDate: bookingPayment.booking_date,
+        shift: slot.slot_name,
+      });
+    } catch (error) {
+      console.error('Paid booking pause guard failed:', error);
+      throw new BookingPaymentError('Unable to verify whether online bookings are paused. Please retry later.', 503);
+    }
+  }
+
   const { data: dailyBookingStatus, error: dailyBookingStatusError } = await admin.rpc(
     'count_patient_daily_self_service_bookings',
     {
@@ -111,7 +149,20 @@ export async function completeRazorpayBookingPayment(
       config,
       `/payments/${encodeURIComponent(completion.paymentId)}`
     );
-    if (razorpayPayment.status === 'authorized') {
+  } catch (error) {
+    console.error('Razorpay payment status check failed:', error);
+    throw new BookingPaymentError('Unable to confirm the payment with Razorpay.', 502);
+  }
+
+  if (onlineBookingsPaused && razorpayPayment.status !== 'captured') {
+    throw new BookingPaymentError(
+      'Online bookings are paused for this shift. No new payment capture was started; contact the clinic if your bank shows a pending authorization.',
+      409
+    );
+  }
+
+  if (razorpayPayment.status === 'authorized') {
+    try {
       razorpayPayment = await razorpayRequest<RazorpayPayment>(
         config,
         `/payments/${encodeURIComponent(completion.paymentId)}/capture`,
@@ -123,10 +174,10 @@ export async function completeRazorpayBookingPayment(
           }),
         }
       );
+    } catch (error) {
+      console.error('Razorpay payment capture failed:', error);
+      throw new BookingPaymentError('Unable to confirm the payment with Razorpay.', 502);
     }
-  } catch (error) {
-    console.error('Razorpay payment status check failed:', error);
-    throw new BookingPaymentError('Unable to confirm the payment with Razorpay.', 502);
   }
 
   const expectedAmount = Math.round(Number(bookingPayment.booking_fee) * 100);
