@@ -640,7 +640,7 @@ async function fetchSharedTrackingSnapshot(credential: string): Promise<SharedTr
 }
 
 const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const PATIENT_CALL_ALERTS_STORAGE_KEY = 'opd-queue-call-alerts-enabled';
+const PATIENT_CALL_ALERTS_DISABLED_STORAGE_KEY = 'opd-queue-call-alerts-disabled';
 
 function loadRazorpayCheckout(): Promise<RazorpayCheckoutConstructor> {
   if (window.Razorpay) return Promise.resolve(window.Razorpay);
@@ -663,8 +663,8 @@ function loadRazorpayCheckout(): Promise<RazorpayCheckoutConstructor> {
   });
 }
 
-function getPatientCallAlertsStorageKey(userId: string): string {
-  return `${PATIENT_CALL_ALERTS_STORAGE_KEY}:${userId}`;
+function getPatientCallAlertsDisabledStorageKey(userId: string): string {
+  return `${PATIENT_CALL_ALERTS_DISABLED_STORAGE_KEY}:${userId}`;
 }
 
 function urlBase64ToUint8Array(value: string): ArrayBuffer {
@@ -915,7 +915,7 @@ function DoctorBookingDirectoryContent() {
   const [cancelBookingSucceeded, setCancelBookingSucceeded] = useState(false);
   const [callAlertMessage, setCallAlertMessage] = useState('');
   const [callAlertLoading, setCallAlertLoading] = useState(false);
-  const callAlertStatusRequestRef = useRef(0);
+  const autoCallAlertPromptedUsersRef = useRef(new Set<string>());
   const [nowServingToken, setNowServingToken] = useState<string | null>(null);
   const [patientsAhead, setPatientsAhead] = useState<number>(0);
   const [liveEstimatedWait, setLiveEstimatedWait] = useState<string | null>(null);
@@ -1355,7 +1355,16 @@ function DoctorBookingDirectoryContent() {
 
   const applyAuthenticatedUser = useCallback((user: SupabaseUser | null) => {
     const userId = user?.id ?? null;
-    const isDifferentUser = patientAccountProfileUserIdRef.current !== userId;
+    const previousUserId = patientAccountProfileUserIdRef.current;
+    const isDifferentUser = previousUserId !== userId;
+    if (previousUserId && previousUserId !== userId) {
+      try {
+        window.localStorage.removeItem(getPatientCallAlertsDisabledStorageKey(previousUserId));
+      } catch (error) {
+        console.error('Could not clear the signed-out patient call alert opt-out preference:', error);
+      }
+    }
+
     setCurrentUser(user);
     patientAccountProfileUserIdRef.current = userId;
     if (isDifferentUser) {
@@ -1400,15 +1409,7 @@ function DoctorBookingDirectoryContent() {
       return;
     }
 
-    try {
-      setCallAlertPreference({
-        userId: user.id,
-        enabled: window.localStorage.getItem(getPatientCallAlertsStorageKey(user.id)) === 'true',
-      });
-    } catch (error) {
-      console.error('Failed to restore patient call alert preference:', error);
-      setCallAlertPreference({ userId: user.id, enabled: false });
-    }
+    setCallAlertPreference(null);
     setShowAuthModal(false);
   }, [
     setShowPatientSettingsModal,
@@ -1866,23 +1867,9 @@ function DoctorBookingDirectoryContent() {
         if (!sessionData.user) throw new Error('Unable to sign in. Please try again.');
         if (!sessionData.session?.access_token) throw new Error('The sign-in session was invalid.');
         accessToken = sessionData.session.access_token;
-        const appSession = await establishAppSession(accessToken, rememberPatient);
+        const appSession = await establishAppSession(accessToken, rememberPatient, true);
         if (appSession.role !== 'patient') throw new Error('This account is not authorized for patient access.');
-        const restoreResponse = await fetch('/api/patient/account/restore', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${sessionData.session.access_token}` },
-        });
-        const restoreResult: unknown = await restoreResponse.json();
-        if (!restoreResponse.ok) {
-          const message = isObjectRecord(restoreResult) && typeof restoreResult.error === 'string'
-            ? restoreResult.error
-            : 'Unable to verify your account recovery status.';
-          const { error: signOutError } = await patientSupabase.auth.signOut({ scope: 'local' });
-          if (signOutError) console.error('Signing out after patient account recovery failure failed:', signOutError);
-          throw new Error(message);
-        }
-        const accountRestored = isObjectRecord(restoreResult) && restoreResult.restored === true;
-        if (accountRestored) setPatientAccountToast('Welcome back! Your account has been restored.');
+        if (appSession.account_restored) setPatientAccountToast('Welcome back! Your account has been restored.');
         applyAuthenticatedUser(sessionData.user);
       } else {
         if (!isValidPassword(authPassword)) throw new Error(PASSWORD_REQUIREMENT);
@@ -2410,45 +2397,35 @@ function DoctorBookingDirectoryContent() {
     }
   }, []);
 
-  const enableCallAlerts = async () => {
-    callAlertStatusRequestRef.current += 1;
+  const enableCallAlerts = useCallback(async () => {
     setCallAlertMessage('');
     setCallAlertLoading(true);
 
     try {
-      if (!currentUser) throw new Error('Sign in to enable call alerts.');
+      if (!currentUserId) throw new Error('Sign in to enable call alerts.');
 
       const vapidPublicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
       const supportsPush = 'serviceWorker' in navigator
         && 'PushManager' in window
         && 'Notification' in window;
 
-      if (!vapidPublicKey) {
-        setCallAlertMessage('Background notifications need server push configuration.');
-        return;
-      }
-
-      if (!supportsPush) {
-        setCallAlertMessage('This browser does not support background notifications.');
-        return;
-      }
+      if (!vapidPublicKey) throw new Error('Background notifications need server push configuration.');
+      if (!supportsPush) throw new Error('This browser does not support background notifications.');
 
       const permission = Notification.permission === 'granted'
         ? 'granted'
         : await Notification.requestPermission();
       if (permission !== 'granted') {
-        setCallAlertMessage(permission === 'denied'
-          ? 'Notifications are blocked for this site. Allow them in your browser settings, then try again.'
-          : 'Allow notifications in your browser to receive call alerts.');
+        setCallAlertPreference({ userId: currentUserId, enabled: false });
+        if (permission === 'denied') {
+          setCallAlertMessage('Enable notifications in your browser site settings.');
+        }
         return;
       }
 
       const { data: { session }, error: sessionError } = await patientSupabase.auth.getSession();
       if (sessionError) throw sessionError;
-      if (!session?.access_token) {
-        setCallAlertMessage('Sign in again to enable background notifications.');
-        return;
-      }
+      if (!session?.access_token) throw new Error('Sign in again to enable background notifications.');
 
       await navigator.serviceWorker.register('/sw.js');
       const registration = await navigator.serviceWorker.ready;
@@ -2495,36 +2472,33 @@ function DoctorBookingDirectoryContent() {
       const result = await response.json() as { attached?: number; error?: string };
       if (!response.ok) throw new Error(result.error || 'Unable to enable background alerts.');
 
-      window.localStorage.setItem(getPatientCallAlertsStorageKey(currentUser.id), 'true');
-      setCallAlertPreference({ userId: currentUser.id, enabled: true });
-      setCallAlertMessage(result.attached
-        ? `Call alerts are enabled for ${result.attached} active ticket(s) on this device.`
-        : 'Call alerts are saved for your account and will apply to its active tickets on this device.');
+      try {
+        window.localStorage.removeItem(getPatientCallAlertsDisabledStorageKey(currentUserId));
+      } catch (error) {
+        console.error('Could not clear the patient call alert opt-out preference:', error);
+      }
+      setCallAlertPreference({ userId: currentUserId, enabled: true });
     } catch (error: unknown) {
       console.error('Enabling patient call alerts failed:', error);
-      setCallAlertMessage(getErrorMessage(error, 'Could not enable call alerts.'));
+      if (currentUserId) setCallAlertPreference({ userId: currentUserId, enabled: false });
     } finally {
       setCallAlertLoading(false);
     }
-  };
+  }, [currentUserId]);
 
-  const disableCallAlerts = async () => {
-    callAlertStatusRequestRef.current += 1;
+  const disableCallAlerts = useCallback(async () => {
     setCallAlertMessage('');
     setCallAlertLoading(true);
 
     try {
-      if (!currentUser) throw new Error('Sign in to update call alerts.');
+      if (!currentUserId) throw new Error('Sign in to update call alerts.');
 
       const registration = await navigator.serviceWorker.getRegistration();
       const subscription = await registration?.pushManager.getSubscription();
       if (subscription) {
         const { data: { session }, error: sessionError } = await patientSupabase.auth.getSession();
         if (sessionError) throw sessionError;
-        if (!session?.access_token) {
-          setCallAlertMessage('Sign in again to disable call alerts.');
-          return;
-        }
+        if (!session?.access_token) throw new Error('Sign in again to disable call alerts.');
 
         const response = await fetch('/api/push/subscriptions', {
           method: 'DELETE',
@@ -2541,47 +2515,116 @@ function DoctorBookingDirectoryContent() {
         if (!unsubscribed) throw new Error('Unable to disable browser call alerts.');
       }
 
-      window.localStorage.removeItem(getPatientCallAlertsStorageKey(currentUser.id));
-      setCallAlertPreference({ userId: currentUser.id, enabled: false });
-      setCallAlertMessage('Call alerts are disabled on this device. You can turn them on again at any time.');
+      try {
+        window.localStorage.setItem(getPatientCallAlertsDisabledStorageKey(currentUserId), 'true');
+      } catch (error) {
+        console.error('Could not save the patient call alert opt-out preference:', error);
+      }
+      setCallAlertPreference({ userId: currentUserId, enabled: false });
     } catch (error: unknown) {
       console.error('Disabling patient call alerts failed:', error);
-      setCallAlertMessage(getErrorMessage(error, 'Could not disable call alerts.'));
     } finally {
       setCallAlertLoading(false);
     }
-  };
+  }, [currentUserId]);
 
-  const sendCallAlertTest = async () => {
-    setCallAlertLoading(true);
+  useEffect(() => {
+    if (!authReady) return;
+    if (!currentUserId) {
+      setCallAlertPreference(null);
+      setCallAlertMessage('');
+      return;
+    }
+
+    let isCurrent = true;
+    let removeGestureListeners = () => {};
+    const userId = currentUserId;
+    setCallAlertPreference(null);
     setCallAlertMessage('');
 
-    try {
-      if (!currentUser) throw new Error('Sign in to test call alerts.');
-      const { data: { session }, error: sessionError } = await patientSupabase.auth.getSession();
-      if (sessionError) throw sessionError;
-      if (!session?.access_token) throw new Error('Sign in again to test call alerts.');
+    const applyPermission = async (permission: NotificationPermission) => {
+      if (!isCurrent) return;
+      if (permission === 'granted') {
+        await enableCallAlerts();
+      } else {
+        setCallAlertPreference({ userId, enabled: false });
+      }
+    };
 
-      const response = await fetch('/api/push/test', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      });
-      const result = await response.json() as { sent?: number; failed?: number; error?: string };
-      if (!response.ok) throw new Error(result.error || 'Unable to send a test notification.');
-      setCallAlertMessage(result.sent
-        ? `Test notification sent to ${result.sent} device(s).`
-        : 'No test notification was delivered. Check browser permission and push configuration.');
-    } catch (error: unknown) {
-      console.error('Testing patient call alerts failed:', error);
-      setCallAlertMessage(getErrorMessage(error, 'Could not send a test notification.'));
-    } finally {
-      setCallAlertLoading(false);
-    }
-  };
+    const installGestureFallback = () => {
+      let requestStarted = false;
+      const removeListeners = () => {
+        document.removeEventListener('pointerdown', requestOnGesture, true);
+        document.removeEventListener('click', requestOnGesture, true);
+      };
+      const requestOnGesture = (event: Event) => {
+        if (requestStarted) return;
+        const target = event.target;
+        if (target instanceof Element && target.closest('[aria-label="Call alerts"]')) {
+          removeListeners();
+          return;
+        }
+
+        requestStarted = true;
+        removeListeners();
+        void Notification.requestPermission()
+          .then(applyPermission)
+          .catch((error: unknown) => {
+            console.error('Requesting patient notification permission failed:', error);
+            if (isCurrent) setCallAlertPreference({ userId, enabled: false });
+          });
+      };
+
+      document.addEventListener('pointerdown', requestOnGesture, true);
+      document.addEventListener('click', requestOnGesture, true);
+      removeGestureListeners = removeListeners;
+    };
+
+    const syncCallAlerts = async () => {
+      try {
+        if (window.localStorage.getItem(getPatientCallAlertsDisabledStorageKey(userId)) === 'true') {
+          setCallAlertPreference({ userId, enabled: false });
+          return;
+        }
+      } catch (error) {
+        console.error('Could not read the patient call alert opt-out preference:', error);
+      }
+
+      if (!('Notification' in window)
+        || !('serviceWorker' in navigator)
+        || !('PushManager' in window)) {
+        setCallAlertPreference({ userId, enabled: false });
+        return;
+      }
+
+      let permission = Notification.permission;
+      if (permission === 'default' && !autoCallAlertPromptedUsersRef.current.has(userId)) {
+        autoCallAlertPromptedUsersRef.current.add(userId);
+        try {
+          permission = await Notification.requestPermission();
+        } catch (error) {
+          console.error('Automatically requesting patient notification permission failed:', error);
+        }
+      }
+
+      if (!isCurrent) return;
+      await applyPermission(permission);
+      if (permission === 'default') installGestureFallback();
+    };
+
+    void syncCallAlerts().catch((error: unknown) => {
+      console.error('Synchronizing patient call alerts failed:', error);
+      if (isCurrent) setCallAlertPreference({ userId, enabled: false });
+    });
+
+    return () => {
+      isCurrent = false;
+      removeGestureListeners();
+    };
+  }, [authReady, currentUserId, enableCallAlerts]);
 
   useEffect(() => {
     let isCurrent = true;
-    const requestId = ++callAlertStatusRequestRef.current;
     const activeTicket = callAlertTicketId
       && ['waiting', 'in-consultation'].includes(callAlertTicketStatus || '')
       && confirmedTicket?.patient_user_id === currentUser?.id;
@@ -2598,9 +2641,7 @@ function DoctorBookingDirectoryContent() {
         const registration = await navigator.serviceWorker.getRegistration();
         const subscription = await registration?.pushManager.getSubscription();
         if (!subscription) {
-          if (isCurrent) {
-            setCallAlertMessage('Call alert preference is on, but this browser has no push subscription. Turn alerts off and on to restore it.');
-          }
+          if (isCurrent) setCallAlertPreference({ userId: currentUser.id, enabled: false });
           return;
         }
 
@@ -2621,14 +2662,8 @@ function DoctorBookingDirectoryContent() {
         });
         const result = await response.json() as { error?: string };
         if (!response.ok) throw new Error(result.error || 'Unable to check call alert settings.');
-        if (isCurrent && callAlertStatusRequestRef.current === requestId) {
-          setCallAlertMessage('Call alerts are enabled for this active token on this device.');
-        }
       } catch (error: unknown) {
         console.error('Attaching patient call alerts to active ticket failed:', error);
-        if (isCurrent && callAlertStatusRequestRef.current === requestId) {
-          setCallAlertMessage(getErrorMessage(error, 'Could not attach call alerts to this token.'));
-        }
       }
     };
 
@@ -4313,14 +4348,7 @@ function DoctorBookingDirectoryContent() {
                         <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
                           <Bell className="h-4 w-4" />
                         </span>
-                        <span className="min-w-0">
-                          <span className="block text-xs font-bold text-slate-700">Call alerts</span>
-                          <span className="block text-[10px] leading-4 text-slate-400">
-                            {callAlertsEnabled
-                              ? 'Saved for your account on this device'
-                              : 'For this account, until you turn it off'}
-                          </span>
-                        </span>
+                        <span className="block text-xs font-bold text-slate-700">Call alerts</span>
                       </span>
                       <button
                         type="button"
@@ -4344,16 +4372,6 @@ function DoctorBookingDirectoryContent() {
                       <p className="px-3 pb-2 text-[10px] font-medium leading-4 text-slate-500" role="status">
                         {callAlertMessage}
                       </p>
-                    )}
-                    {callAlertsEnabled && process.env.NODE_ENV === 'development' && (
-                      <button
-                        type="button"
-                        onClick={() => void sendCallAlertTest()}
-                        disabled={callAlertLoading}
-                        className="mx-3 mb-2 rounded-lg border border-blue-100 px-2.5 py-1.5 text-[10px] font-bold text-blue-700 disabled:opacity-50"
-                      >
-                        Send test notification
-                      </button>
                     )}
                     <div className="my-1 border-t border-slate-100" />
                     <button

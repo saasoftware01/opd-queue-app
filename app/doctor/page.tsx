@@ -366,6 +366,25 @@ export default function DoctorDashboardPage() {
 
       if (error) throw error;
 
+      void (async () => {
+        try {
+          const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+          if (sessionError) throw sessionError;
+          if (!session?.access_token) throw new Error('Your staff session has expired.');
+          const response = await fetch('/api/push/skipped', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ticketId: currentPatient.id }),
+          });
+          await readPushNotificationResponse(response);
+        } catch (pushError: unknown) {
+          console.error('Skipped-token push notification failed:', pushError);
+        }
+      })();
+
       setSuccessMsg(`Skipped token ${currentPatient.token_code}`);
       setCurrentPatient(null);
       if (currentSlot) fetchQueue(currentDoctor.id, currentSlot.id);

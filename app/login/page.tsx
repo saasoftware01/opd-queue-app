@@ -393,14 +393,16 @@ export default function LoginPage() {
                 </div>
               </div>
 
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full mt-2 flex items-center justify-center gap-2 py-3.5 px-4 rounded-xl shadow-md shadow-blue-500/20 text-sm font-black text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.99] focus:outline-hidden disabled:opacity-50 transition-all cursor-pointer"
-              >
-                <span>{loading ? 'Signing in...' : 'Login with Password'}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+              <div className="p-1">
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full flex items-center justify-center gap-2 py-3.5 px-4 rounded-xl shadow-md shadow-blue-500/20 text-sm font-black text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.99] focus:outline-hidden focus-visible:ring-2 focus-visible:ring-blue-300 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none disabled:active:scale-100 disabled:focus:outline-hidden disabled:focus-visible:ring-0 disabled:focus-visible:ring-offset-0 transition-all cursor-pointer"
+                >
+                  <span>{loading ? 'Signing in...' : 'Login with Password'}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
             </form>
 
             {/* Registration Footer */}

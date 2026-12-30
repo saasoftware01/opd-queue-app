@@ -72,19 +72,23 @@ export async function isPatientPhoneAccount(
   const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
   if (adminEmail && account.email?.toLowerCase() === adminEmail) return false;
 
-  const { data: clinic, error } = await admin
-    .from('clinics')
-    .select('id')
-    .eq('owner_id', account.userId)
-    .maybeSingle();
-  if (error) throw error;
+  const [
+    { data: clinic, error: clinicError },
+    { data: patient, error: patientError },
+  ] = await Promise.all([
+    admin
+      .from('clinics')
+      .select('id')
+      .eq('owner_id', account.userId)
+      .maybeSingle(),
+    admin
+      .from('patients')
+      .select('id')
+      .eq('id', account.userId)
+      .maybeSingle(),
+  ]);
+  if (clinicError) throw clinicError;
   if (clinic) return false;
-
-  const { data: patient, error: patientError } = await admin
-    .from('patients')
-    .select('id')
-    .eq('id', account.userId)
-    .maybeSingle();
   if (patientError) throw patientError;
   return Boolean(patient);
 }

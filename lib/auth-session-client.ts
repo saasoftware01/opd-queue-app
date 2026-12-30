@@ -4,6 +4,7 @@ interface SessionResult {
   role: SessionRole;
   session_expires_at: string;
   session_max_expires_at: string;
+  account_restored: boolean;
 }
 
 function isSessionRole(value: unknown): value is SessionRole {
@@ -12,12 +13,17 @@ function isSessionRole(value: unknown): value is SessionRole {
 
 export async function establishAppSession(
   accessToken: string,
-  rememberMe = false
+  rememberMe = false,
+  checkAccountRecovery = false
 ): Promise<SessionResult> {
   const response = await fetch('/api/auth/session', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ access_token: accessToken, remember_me: rememberMe }),
+    body: JSON.stringify({
+      access_token: accessToken,
+      remember_me: rememberMe,
+      check_account_recovery: checkAccountRecovery,
+    }),
     cache: 'no-store',
   });
   const result: unknown = await response.json();
@@ -39,6 +45,8 @@ export async function establishAppSession(
     || typeof result.session_expires_at !== 'string'
     || !('session_max_expires_at' in result)
     || typeof result.session_max_expires_at !== 'string'
+    || !('account_restored' in result)
+    || typeof result.account_restored !== 'boolean'
   ) {
     throw new Error('The secure session response was invalid.');
   }
@@ -46,5 +54,6 @@ export async function establishAppSession(
     role: result.role,
     session_expires_at: result.session_expires_at,
     session_max_expires_at: result.session_max_expires_at,
+    account_restored: result.account_restored,
   };
 }

@@ -222,19 +222,18 @@ export async function sendPatientNextInLineNotification(
 ) {
   const { data: changedTicket, error: changedTicketError } = await admin
     .from('tickets')
-    .select('clinic_id, doctor_id, slot_id, booking_date')
+    .select('doctor_id, slot_id, booking_date')
     .eq('id', changedTicketId)
     .maybeSingle();
 
   if (changedTicketError) throw new Error(`Could not load queue scope for next-in-line push: ${changedTicketError.message}`);
-  if (!changedTicket?.clinic_id || !changedTicket.doctor_id || !changedTicket.slot_id || !changedTicket.booking_date) {
+  if (!changedTicket?.doctor_id || !changedTicket.slot_id || !changedTicket.booking_date) {
     return { sent: 0, failed: 0, skipped: 'queue-scope-unavailable' as const };
   }
 
   const { data: waitingTickets, error: waitingError } = await admin
     .from('tickets')
     .select('id, patient_user_id, token_number, token_code, priority, created_at, next_alert_sent_at')
-    .eq('clinic_id', changedTicket.clinic_id)
     .eq('doctor_id', changedTicket.doctor_id)
     .eq('slot_id', changedTicket.slot_id)
     .eq('booking_date', changedTicket.booking_date)

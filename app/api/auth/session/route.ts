@@ -1,5 +1,6 @@
 import { cookies } from 'next/headers';
 import { createClient } from '@supabase/supabase-js';
+import { restorePatientAccount } from '@/lib/server/patient-account-restore';
 import {
   AUTH_SESSION_COOKIE,
   createAppSession,
@@ -61,6 +62,7 @@ export async function POST(request: Request) {
     || typeof body.access_token !== 'string'
     || !body.access_token
     || ('remember_me' in body && typeof body.remember_me !== 'boolean')
+    || ('check_account_recovery' in body && typeof body.check_account_recovery !== 'boolean')
   ) {
     return Response.json({ error: 'A valid access token is required.' }, { status: 400, headers: noStore });
   }
@@ -81,12 +83,22 @@ export async function POST(request: Request) {
   if (adminEmail && user.email?.trim().toLowerCase() === adminEmail) {
     role = 'admin';
   } else {
-    const { data: clinic, error: clinicError } = await admin
-      .from('clinics')
-      .select('id')
-      .eq('owner_id', user.id)
-      .limit(1)
-      .maybeSingle();
+    const [
+      { data: clinic, error: clinicError },
+      { data: patient, error: patientError },
+    ] = await Promise.all([
+      admin
+        .from('clinics')
+        .select('id')
+        .eq('owner_id', user.id)
+        .limit(1)
+        .maybeSingle(),
+      admin
+        .from('patients')
+        .select('id, account_status')
+        .eq('id', user.id)
+        .maybeSingle(),
+    ]);
     if (clinicError) {
       console.error('Session role clinic lookup failed:', clinicError);
       return Response.json({ error: 'Unable to verify this account role.' }, { status: 500, headers: noStore });
@@ -94,11 +106,6 @@ export async function POST(request: Request) {
     if (clinic) {
       role = 'reception';
     } else {
-      const { data: patient, error: patientError } = await admin
-        .from('patients')
-        .select('id, account_status')
-        .eq('id', user.id)
-        .maybeSingle();
       if (patientError) {
         console.error('Session role patient lookup failed:', patientError);
         return Response.json({ error: 'Unable to verify this account role.' }, { status: 500, headers: noStore });
@@ -111,6 +118,13 @@ export async function POST(request: Request) {
 
   if (!role) {
     return Response.json({ error: 'This account is not authorized to access MediQueue.' }, { status: 403, headers: noStore });
+  }
+
+  let accountRestored = false;
+  if (role === 'patient' && 'check_account_recovery' in body && body.check_account_recovery === true) {
+    const recovery = await restorePatientAccount(admin, user.id);
+    if ('response' in recovery) return recovery.response;
+    accountRestored = recovery.restored;
   }
 
   let session;
@@ -131,5 +145,6 @@ export async function POST(request: Request) {
     role: session.role,
     session_expires_at: session.session_expires_at,
     session_max_expires_at: session.session_max_expires_at,
+    account_restored: accountRestored,
   }, { headers: noStore });
 }
