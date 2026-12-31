@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import { X } from 'lucide-react';
-import { INDIAN_CITIES } from '@/lib/indian-cities';
+import { loadIndianCities } from '@/lib/indian-cities';
 
 interface IndianCityFieldProps {
   id: string;
@@ -28,11 +28,32 @@ export default function IndianCityField({
   const [activeIndex, setActiveIndex] = useState(-1);
   const [isFocused, setIsFocused] = useState(false);
   const [selectedCity, setSelectedCity] = useState<string | null>(null);
+  const [cities, setCities] = useState<string[] | null>(null);
+  const [isLoadingCities, setIsLoadingCities] = useState(false);
+  const [cityLoadError, setCityLoadError] = useState(false);
   const listId = `${id}-indian-cities`;
   const normalizedQuery = value.trim().toLocaleLowerCase('en-IN');
+
+  const requestCities = () => {
+    if (cities || isLoadingCities) return;
+    setIsLoadingCities(true);
+    setCityLoadError(false);
+    void loadIndianCities()
+      .then((loadedCities) => {
+        setCities(loadedCities);
+      })
+      .catch((error: unknown) => {
+        console.error('Loading Indian city suggestions failed:', error);
+        setCityLoadError(true);
+      })
+      .finally(() => {
+        setIsLoadingCities(false);
+      });
+  };
+
   const suggestions = useMemo(() => {
-    if (!normalizedQuery) return [];
-    return INDIAN_CITIES
+    if (!normalizedQuery || !cities) return [];
+    return cities
       .filter((city) => city.toLocaleLowerCase('en-IN').includes(normalizedQuery))
       .sort((first, second) => {
         const firstStartsWithQuery = first.toLocaleLowerCase('en-IN').startsWith(normalizedQuery);
@@ -40,7 +61,7 @@ export default function IndianCityField({
         return Number(secondStartsWithQuery) - Number(firstStartsWithQuery) || first.localeCompare(second);
       })
       .slice(0, 15);
-  }, [normalizedQuery]);
+  }, [cities, normalizedQuery]);
 
   const chooseCity = (city: string) => {
     onChange(city);
@@ -62,7 +83,10 @@ export default function IndianCityField({
         aria-expanded={showSuggestions}
         aria-controls={listId}
         aria-activedescendant={activeIndex >= 0 ? `${listId}-option-${activeIndex}` : undefined}
-        onFocus={() => setIsFocused(true)}
+        onFocus={() => {
+          setIsFocused(true);
+          requestCities();
+        }}
         onBlur={() => setIsFocused(false)}
         onChange={(event) => {
           onChange(event.target.value);
@@ -105,13 +129,32 @@ export default function IndianCityField({
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
       )}
-      {showSuggestions && (suggestions.length > 0 || showNoMatches) && (
+      {showSuggestions && (
+        isLoadingCities
+        || cityLoadError
+        || suggestions.length > 0
+        || showNoMatches
+      ) && (
         <ul
           id={listId}
           role="listbox"
           className="absolute inset-x-0 top-full z-50 mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl"
         >
-          {suggestions.length > 0 ? suggestions.map((city, index) => (
+          {isLoadingCities ? (
+            <li role="status" className="px-3 py-2 text-sm text-slate-500">Loading Indian cities...</li>
+          ) : cityLoadError ? (
+            <li role="alert" className="flex items-center justify-between gap-3 px-3 py-2 text-sm text-rose-700">
+              <span>Unable to load city suggestions.</span>
+              <button
+                type="button"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={requestCities}
+                className="font-semibold text-blue-700 hover:underline"
+              >
+                Try again
+              </button>
+            </li>
+          ) : suggestions.length > 0 ? suggestions.map((city, index) => (
             <li
               id={`${listId}-option-${index}`}
               key={city}
@@ -129,9 +172,9 @@ export default function IndianCityField({
                 {city}
               </button>
             </li>
-          )) : (
+          )) : showNoMatches ? (
             <li className="px-3 py-2 text-sm text-slate-500">No matching Indian city or town found.</li>
-          )}
+          ) : null}
         </ul>
       )}
     </div>

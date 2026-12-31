@@ -11,11 +11,20 @@ import PrintableTokenSlip, { type PrintableReceiptDetails } from '@/app/componen
 import VerifiedPhoneEditor from '@/app/components/VerifiedPhoneEditor';
 import PasswordInput from '@/app/components/PasswordInput';
 import LogoutConfirmModal from '@/app/components/LogoutConfirmModal';
-import { getCanonicalIndianCity, matchesIndianCity } from '@/lib/indian-cities';
+import CancelBookingModal from '@/app/book/components/CancelBookingModal';
+import DeleteAccountModal from '@/app/book/components/DeleteAccountModal';
+import ConfirmedTokenQueueSummary from '@/app/book/components/ConfirmedTokenQueueSummary';
+import {
+  isRazorpayOrderResponse,
+  loadRazorpayCheckout,
+} from '@/lib/razorpay-checkout';
+import {
+  getCanonicalIndianCity,
+  matchesCanonicalIndianCity,
+} from '@/lib/indian-cities';
 import {
   formatCompactOpdSessions,
   formatDoctorSlotTiming,
-  formatOpdTime,
   formatOpdSessions,
   getOpdSessions,
   getPreferredDoctorSlot,
@@ -51,7 +60,6 @@ import {
   Phone, 
   CheckCircle2, 
   XCircle, 
-  Info,
   AlertCircle, 
   ArrowLeft,
   ArrowRight,
@@ -475,21 +483,6 @@ interface PatientAccountProfile {
   free_tokens_balance: number;
 }
 
-interface RazorpayOrderResponse {
-  mode: 'payment';
-  order_id: string;
-  amount: number;
-  currency: string;
-  key_id: string;
-  clinic_name: string;
-}
-
-interface RazorpayPaymentResponse {
-  razorpay_order_id: string;
-  razorpay_payment_id: string;
-  razorpay_signature: string;
-}
-
 interface VerifiedBookingTicket {
   id: string;
   token_number: number;
@@ -565,41 +558,6 @@ function isVerifiedBookingTicket(value: unknown): value is VerifiedBookingTicket
     );
 }
 
-function isRazorpayOrderResponse(value: unknown): value is RazorpayOrderResponse {
-  if (!isObjectRecord(value)) return false;
-  return value.mode === 'payment'
-    && typeof value.order_id === 'string'
-    && typeof value.amount === 'number'
-    && typeof value.currency === 'string'
-    && typeof value.key_id === 'string'
-    && typeof value.clinic_name === 'string';
-}
-
-interface RazorpayCheckoutOptions {
-  key: string;
-  amount: number;
-  currency: string;
-  name: string;
-  description: string;
-  order_id: string;
-  prefill: { name: string; contact: string; email?: string };
-  handler: (response: RazorpayPaymentResponse) => void;
-  modal: { ondismiss: () => void };
-}
-
-interface RazorpayCheckoutInstance {
-  open: () => void;
-  on: (event: 'payment.failed', handler: (response: { error?: { description?: string } }) => void) => void;
-}
-
-type RazorpayCheckoutConstructor = new (options: RazorpayCheckoutOptions) => RazorpayCheckoutInstance;
-
-declare global {
-  interface Window {
-    Razorpay?: RazorpayCheckoutConstructor;
-  }
-}
-
 function getErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof Error) return error.message;
   if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') {
@@ -641,27 +599,6 @@ async function fetchSharedTrackingSnapshot(credential: string): Promise<SharedTr
 
 const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const PATIENT_CALL_ALERTS_DISABLED_STORAGE_KEY = 'opd-queue-call-alerts-disabled';
-
-function loadRazorpayCheckout(): Promise<RazorpayCheckoutConstructor> {
-  if (window.Razorpay) return Promise.resolve(window.Razorpay);
-
-  return new Promise((resolve, reject) => {
-    let script = document.querySelector<HTMLScriptElement>('script[data-razorpay-checkout]');
-    const shouldAppend = !script;
-    if (!script) {
-      script = document.createElement('script');
-      script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-      script.dataset.razorpayCheckout = 'true';
-    }
-
-    script.addEventListener('load', () => {
-      if (window.Razorpay) resolve(window.Razorpay);
-      else reject(new Error('Razorpay Checkout could not be initialized.'));
-    }, { once: true });
-    script.addEventListener('error', () => reject(new Error('Unable to load Razorpay Checkout.')), { once: true });
-    if (shouldAppend) document.body.appendChild(script);
-  });
-}
 
 function getPatientCallAlertsDisabledStorageKey(userId: string): string {
   return `${PATIENT_CALL_ALERTS_DISABLED_STORAGE_KEY}:${userId}`;
@@ -763,6 +700,10 @@ function DoctorBookingDirectoryContent() {
   const scheduleSnapshotRef = useRef<Map<string, string> | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [currentTime, setCurrentTime] = useState(() => new Date());
+  const [canonicalSearchCity, setCanonicalSearchCity] = useState<{
+    query: string;
+    city: string | null;
+  } | null>(null);
   const [scheduleTooltip, setScheduleTooltip] = useState<{
     id: string;
     text: string;
@@ -3209,6 +3150,25 @@ function DoctorBookingDirectoryContent() {
     };
   }, [confirmedTicketId, confirmedTicketSlotId, sharedTrackingCredential]);
 
+  useEffect(() => {
+    const query = searchQuery.trim();
+    if (!query) return;
+
+    let isActive = true;
+    void getCanonicalIndianCity(query)
+      .then((city) => {
+        if (isActive) setCanonicalSearchCity({ query, city });
+      })
+      .catch((error: unknown) => {
+        console.error('Resolving an Indian city search failed:', error);
+        if (isActive) setCanonicalSearchCity({ query, city: null });
+      });
+
+    return () => {
+      isActive = false;
+    };
+  }, [searchQuery]);
+
   // 3. Filter doctors by Search Query or Clinic Parameter
   const filteredDoctors = useMemo(() => {
     let list = doctors.filter((doctor) => doctor.is_listed);
@@ -3218,9 +3178,11 @@ function DoctorBookingDirectoryContent() {
     const q = searchQuery.trim().toLocaleLowerCase('en-IN');
     if (!q) return list;
 
-    const city = getCanonicalIndianCity(searchQuery);
+    const city = canonicalSearchCity?.query === searchQuery.trim()
+      ? canonicalSearchCity.city
+      : null;
     if (city) {
-      return list.filter((doctor) => matchesIndianCity(doctor.clinic_city, city));
+      return list.filter((doctor) => matchesCanonicalIndianCity(doctor.clinic_city, city));
     }
 
     return list.filter(
@@ -3231,7 +3193,7 @@ function DoctorBookingDirectoryContent() {
         d.clinic_city.toLocaleLowerCase('en-IN').includes(q) ||
         d.clinic_address.toLocaleLowerCase('en-IN').includes(q)
     );
-  }, [doctors, searchQuery, urlClinicId]);
+  }, [canonicalSearchCity, doctors, searchQuery, urlClinicId]);
 
   const openDoctorDetails = (doctor: DoctorDirectoryItem) => {
     pushPortalHistoryView('doctor-details', { doctorId: doctor.id });
@@ -4551,63 +4513,19 @@ function DoctorBookingDirectoryContent() {
 
               {/* LIVE QUEUE OR COMPLETED SUMMARY */}
               {['cancelled', 'expired', 'skipped', 'completed'].includes(confirmedTicket.status) ? null : (
-                <div className="grid grid-cols-2 gap-3 p-4 rounded-2xl bg-blue-50/60 border border-blue-100">
-                  <div className="text-center border-r border-blue-200/60 pr-2">
-                    <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
-                      Now In Cabin
-                    </span>
-                    <span className="text-2xl font-black text-slate-900 font-mono">
-                      {nowServingTokenLabel && nowServingTokenLabel !== '-' ? nowServingTokenLabel : '—'}
-                    </span>
-                  </div>
-
-                  <div className="text-center pl-2">
-                    <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
-                      Patients Ahead
-                    </span>
-                    <span className="text-2xl font-black text-blue-600 font-mono">
-                      {confirmedTicketIsCurrentlyServing ? '0' : patientsAhead}
-                    </span>
-                  </div>
-
-                  <div className="col-span-2 pt-2 border-t border-blue-200/40 text-center">
-                    <span className="text-xs font-semibold text-slate-600">
-                      {confirmedTicketIsCurrentlyServing ? (
-                        <span className="text-blue-700 font-bold">Doctor is consulting you now.</span>
-                      ) : confirmedTicketWaitingBeforeShift ? (
-                        <>Shift starts at <strong className="text-slate-900">{formatOpdTime(confirmedTicket.slot_start_time.slice(0, 5))}</strong></>
-                      ) : (
-                        <>
-                          Est. Wait Time: <strong className="text-slate-900">{confirmedEstimatedWait || (waitTimeUnavailable ? 'Unavailable' : 'Updating...')}</strong>
-                          {confirmedTicketOvertime && (
-                            <button
-                              type="button"
-                              data-schedule-tooltip-trigger
-                              className="ml-1 inline-flex h-4 w-4 items-center justify-center rounded-full text-amber-700 hover:bg-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber-600"
-                              title="Overtime · Est. wait updates live"
-                              aria-label="Overtime · Est. wait updates live"
-                              aria-describedby={
-                                scheduleTooltip?.id === `overtime-wait-${confirmedTicket.id}`
-                                  ? scheduleTooltip.id
-                                  : undefined
-                              }
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                toggleScheduleTooltip(
-                                  event,
-                                  `overtime-wait-${confirmedTicket.id}`,
-                                  'Overtime · Est. wait updates live'
-                                );
-                              }}
-                            >
-                              <Info aria-hidden="true" className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </span>
-                  </div>
-                </div>
+                <ConfirmedTokenQueueSummary
+                  nowServingTokenLabel={nowServingTokenLabel}
+                  patientsAhead={patientsAhead}
+                  isCurrentlyServing={confirmedTicketIsCurrentlyServing}
+                  waitingBeforeShift={confirmedTicketWaitingBeforeShift}
+                  estimatedWait={confirmedEstimatedWait}
+                  waitTimeUnavailable={waitTimeUnavailable}
+                  overtime={confirmedTicketOvertime}
+                  slotStartTime={confirmedTicket.slot_start_time}
+                  ticketId={confirmedTicket.id}
+                  tooltipId={scheduleTooltip?.id ?? null}
+                  onToggleTooltip={toggleScheduleTooltip}
+                />
               )}
 
               <button
@@ -5932,7 +5850,9 @@ function DoctorBookingDirectoryContent() {
               )}
               {noAvailableBookingSlots && (
                 <p role="status" className="text-xs font-semibold text-amber-700">
-                  No OPD slots are available for booking today.
+                  {selectedDoctor.opd_status === 'PAUSED'
+                    ? 'OPD is temporarily paused. Please try booking again after the doctor resumes OPD.'
+                    : 'No OPD slots are available for booking today.'}
                 </p>
               )}
               {isSelectedBookingSlotPastEnd && (
@@ -6413,7 +6333,7 @@ function DoctorBookingDirectoryContent() {
                     onChange={(event) => setRememberPatient(event.target.checked)}
                     className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                   />
-                  Remember me for up to 14 days
+                  Remember me
                 </label>
               )}
 
@@ -6714,126 +6634,26 @@ function DoctorBookingDirectoryContent() {
         document.body
       )}
 
-      {showCancelBookingModal && (
-        <div className="booking-modal-backdrop fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="cancel-booking-confirmation-title"
-            className="booking-bottom-sheet w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
-          >
-            <div className="flex flex-col items-center text-center">
-              <div className={`flex h-10 w-10 items-center justify-center rounded-xl ${
-                cancelBookingSucceeded ? 'bg-emerald-50 text-emerald-600' : 'bg-blue-50 text-blue-600'
-              }`}>
-                {cancelBookingSucceeded
-                  ? <CheckCircle2 className="h-5 w-5" />
-                  : <XCircle className="h-5 w-5" />}
-              </div>
-              <div className="mt-4">
-                <h3 id="cancel-booking-confirmation-title" className="text-base font-bold text-slate-900">
-                  {cancelBookingSucceeded ? 'Token cancelled' : 'Cancel this booking?'}
-                </h3>
-                <p className="mt-2 text-xs leading-5 text-slate-500">
-                  {cancelBookingSucceeded
-                    ? 'Your consultation token has been cancelled successfully.'
-                    : `Are you sure? Cancelled bookings still count toward ${
-                      maxSelfServiceBookingsPerDay === null
-                        ? 'the daily online booking limit'
-                        : `your limit of ${maxSelfServiceBookingsPerDay} online bookings per day`
-                    } (and convenience fees are non-refundable).`}
-                </p>
-              </div>
-            </div>
-            {cancelBookingError && (
-              <p role="alert" className="mt-4 rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
-                {cancelBookingError}
-              </p>
-            )}
-            <div className="mt-6 flex justify-center gap-3">
-              {cancelBookingSucceeded ? (
-                <button
-                  type="button"
-                  onClick={() => setShowCancelBookingModal(false)}
-                  className="cursor-pointer rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-bold text-white shadow-md hover:bg-blue-700"
-                >
-                  Done
-                </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setShowCancelBookingModal(false)}
-                    disabled={cancelLoading}
-                    className="cursor-pointer rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    Keep Booking
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void confirmCancelBooking()}
-                    disabled={cancelLoading}
-                    className="cursor-pointer rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {cancelLoading ? 'Cancelling...' : 'Yes, Cancel Booking'}
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <CancelBookingModal
+        open={showCancelBookingModal}
+        succeeded={cancelBookingSucceeded}
+        loading={cancelLoading}
+        errorMessage={cancelBookingError}
+        maxBookingsPerDay={maxSelfServiceBookingsPerDay}
+        onClose={() => setShowCancelBookingModal(false)}
+        onConfirm={() => void confirmCancelBooking()}
+      />
 
-      {showPatientDeleteConfirmation && (
-        <div className="booking-modal-backdrop fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="patient-delete-confirmation-title"
-            className="booking-bottom-sheet w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
-          >
-            <div className="flex flex-col items-center text-center">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
-                <Trash2 className="h-5 w-5" />
-              </div>
-              <div className="mt-4">
-                <h3 id="patient-delete-confirmation-title" className="text-base font-bold text-slate-900">
-                  Schedule account deletion?
-                </h3>
-                <p className="mt-2 text-xs leading-5 text-slate-500">
-                  Your account will be scheduled for permanent deletion in 30 days. Sign in or verify your mobile by WhatsApp before then to restore it. You cannot request deletion while you have a waiting or in-consultation token.
-                </p>
-              </div>
-            </div>
-            {patientDeleteError && (
-              <p role="alert" className="mt-4 rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
-                {patientDeleteError}
-              </p>
-            )}
-            <div className="mt-6 flex justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowPatientDeleteConfirmation(false);
-                  setPatientDeleteError('');
-                }}
-                disabled={patientDeleteLoading}
-                className="cursor-pointer rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Keep account
-              </button>
-              <button
-                type="button"
-                onClick={() => void confirmPatientAccountDeletion()}
-                disabled={patientDeleteLoading}
-                className="cursor-pointer rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {patientDeleteLoading ? 'Scheduling...' : 'Schedule deletion'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <DeleteAccountModal
+        open={showPatientDeleteConfirmation}
+        loading={patientDeleteLoading}
+        errorMessage={patientDeleteError}
+        onCancel={() => {
+          setShowPatientDeleteConfirmation(false);
+          setPatientDeleteError('');
+        }}
+        onConfirm={() => void confirmPatientAccountDeletion()}
+      />
 
       <LogoutConfirmModal
         open={showPatientLogoutConfirmation}
