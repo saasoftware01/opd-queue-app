@@ -1359,6 +1359,25 @@ export default function ReceptionDeskPage() {
 
       if (error) throw error;
 
+      void (async () => {
+        try {
+          const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+          if (sessionError) throw sessionError;
+          if (!session?.access_token) throw new Error('Your staff session has expired.');
+          const response = await fetch('/api/push/queue-updated', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ticketId: ticket.id }),
+          });
+          await readPushNotificationResponse(response);
+        } catch (pushError: unknown) {
+          console.error('Queue progress push notifications failed after reactivation:', pushError);
+        }
+      })();
+
       setSuccessMsg(`Token ${ticket.token_code} has been reactivated and added to the waiting queue.`);
       if (currentSlot) await fetchDoctorQueue(currentDoctor.id, currentSlot.id);
     } catch (err: unknown) {

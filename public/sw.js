@@ -8,13 +8,28 @@ self.addEventListener('push', (event) => {
       payload = { body: event.data.text() };
     }
   }
+  const notificationConfig = payload.options && typeof payload.options === 'object'
+    ? payload.options
+    : {};
+  const actions = Array.isArray(notificationConfig.actions)
+    ? notificationConfig.actions
+      .filter((action) => action && typeof action.action === 'string' && typeof action.title === 'string')
+      .map((action) => ({ action: action.action, title: action.title }))
+    : [];
+  const requestedUrl = payload.data && typeof payload.data.url === 'string'
+    ? payload.data.url
+    : payload.url;
   const options = {
     body: payload.body || 'You have an update about your token.',
     icon: '/favicon.ico',
     badge: '/favicon.ico',
-    tag: `opd-token-${payload.tokenNumber || payload.title || 'update'}`,
-    silent: true,
-    data: { url: payload.url || '/book' },
+    tag: notificationConfig.tag || `mediqueue-token-${payload.bookingId || payload.tokenNumber || 'update'}`,
+    renotify: notificationConfig.renotify === true,
+    requireInteraction: notificationConfig.requireInteraction === true,
+    silent: notificationConfig.silent === true,
+    vibrate: Array.isArray(notificationConfig.vibrate) ? notificationConfig.vibrate : [],
+    actions,
+    data: { url: requestedUrl || '/book' },
   };
 
   event.waitUntil(self.registration.showNotification(payload.title || 'Token update', options));
