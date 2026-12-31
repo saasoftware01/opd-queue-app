@@ -8,6 +8,7 @@ interface IndianCityFieldProps {
   id: string;
   value: string;
   onChange: (value: string) => void;
+  onSelect?: (value: string) => void;
   className: string;
   required?: boolean;
   placeholder?: string;
@@ -19,6 +20,7 @@ export default function IndianCityField({
   id,
   value,
   onChange,
+  onSelect,
   className,
   required = true,
   placeholder = 'Type a city or town name',
@@ -65,6 +67,7 @@ export default function IndianCityField({
 
   const chooseCity = (city: string) => {
     onChange(city);
+    onSelect?.(city);
     setSelectedCity(city);
     setActiveIndex(-1);
   };

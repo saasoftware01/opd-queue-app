@@ -7,6 +7,7 @@ import type { User as SupabaseUser } from '@supabase/supabase-js';
 import { patientSupabase } from '@/lib/supabase/patient-client';
 import { establishAppSession } from '@/lib/auth-session-client';
 import IndianCityField from '@/app/components/IndianCityField';
+import LocationPicker, { type LocationSelection } from '@/app/components/LocationPicker';
 import PrintableTokenSlip, { type PrintableReceiptDetails } from '@/app/components/PrintableTokenSlip';
 import VerifiedPhoneEditor from '@/app/components/VerifiedPhoneEditor';
 import PasswordInput from '@/app/components/PasswordInput';
@@ -209,6 +210,8 @@ interface ClinicDirectoryRecord {
   name: string;
   city: string | null;
   address: string | null;
+  location_latitude: number | null;
+  location_longitude: number | null;
   is_listed?: boolean | null;
 }
 
@@ -261,6 +264,9 @@ function formatDoctorRating(rating: number): string {
   return roundedRating === 5 ? '5' : roundedRating.toFixed(1);
 }
 
+const DOCTOR_CARD_STATUS_BANNER_CLASS =
+  'mt-3 flex min-h-[40px] items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold leading-4 text-amber-800';
+
 interface DoctorDirectoryItem {
   id: string;
   name: string;
@@ -277,6 +283,8 @@ interface DoctorDirectoryItem {
   clinic_name: string;
   clinic_city: string;
   clinic_address: string;
+  clinic_latitude: number | null;
+  clinic_longitude: number | null;
   department_id: string | null;
   department_name: string;
   waiting_count?: number;
@@ -699,6 +707,10 @@ function DoctorBookingDirectoryContent() {
   const [scheduleUpdateToast, setScheduleUpdateToast] = useState('');
   const scheduleSnapshotRef = useRef<Map<string, string> | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [locationSelection, setLocationSelection] = useState<LocationSelection>({
+    city: null,
+    coordinates: null,
+  });
   const [currentTime, setCurrentTime] = useState(() => new Date());
   const [canonicalSearchCity, setCanonicalSearchCity] = useState<{
     query: string;
@@ -2657,7 +2669,7 @@ function DoctorBookingDirectoryContent() {
         // Safe parallel queries using allSettled so one table never breaks the others
         const [docRes, clinicsRes, deptsRes, slotsRes, metricsRes, bookingPausesRes] = await Promise.allSettled([
           patientSupabase.from('doctors').select('*').order('created_at', { ascending: false }),
-          patientSupabase.from('clinics').select('id, name, city, address'),
+          patientSupabase.from('clinics').select('id, name, city, address, location_latitude, location_longitude'),
           patientSupabase.from('departments').select('id, name'),
           patientSupabase
             .from('doctor_slots')
@@ -2742,6 +2754,8 @@ function DoctorBookingDirectoryContent() {
             clinic_name: clinic?.name || doc.clinic_name || 'Care Clinic',
             clinic_city: clinic?.city?.trim() || '',
             clinic_address: clinic?.address?.trim() || '',
+            clinic_latitude: clinic?.location_latitude ?? null,
+            clinic_longitude: clinic?.location_longitude ?? null,
             department_id: doc.department_id || null,
             department_name: deptName || 'General OPD',
             waiting_count: metrics?.waiting_count ?? 0,
@@ -3175,25 +3189,53 @@ function DoctorBookingDirectoryContent() {
     if (urlClinicId) {
       list = list.filter(d => d.clinic_id === urlClinicId);
     }
+    const selectedCity = locationSelection.city;
+    if (selectedCity) {
+      list = list.filter((doctor) => matchesCanonicalIndianCity(doctor.clinic_city, selectedCity));
+    }
     const q = searchQuery.trim().toLocaleLowerCase('en-IN');
-    if (!q) return list;
-
-    const city = canonicalSearchCity?.query === searchQuery.trim()
-      ? canonicalSearchCity.city
-      : null;
-    if (city) {
-      return list.filter((doctor) => matchesCanonicalIndianCity(doctor.clinic_city, city));
+    if (q) {
+      const city = canonicalSearchCity?.query === searchQuery.trim()
+        ? canonicalSearchCity.city
+        : null;
+      if (city) {
+        list = list.filter((doctor) => matchesCanonicalIndianCity(doctor.clinic_city, city));
+      } else {
+        list = list.filter(
+          (d) =>
+            d.name.toLocaleLowerCase('en-IN').includes(q) ||
+            d.clinic_name.toLocaleLowerCase('en-IN').includes(q) ||
+            d.department_name.toLocaleLowerCase('en-IN').includes(q) ||
+            d.clinic_city.toLocaleLowerCase('en-IN').includes(q) ||
+            d.clinic_address.toLocaleLowerCase('en-IN').includes(q)
+        );
+      }
     }
 
-    return list.filter(
-      (d) =>
-        d.name.toLocaleLowerCase('en-IN').includes(q) ||
-        d.clinic_name.toLocaleLowerCase('en-IN').includes(q) ||
-        d.department_name.toLocaleLowerCase('en-IN').includes(q) ||
-        d.clinic_city.toLocaleLowerCase('en-IN').includes(q) ||
-        d.clinic_address.toLocaleLowerCase('en-IN').includes(q)
-    );
-  }, [canonicalSearchCity, doctors, searchQuery, urlClinicId]);
+    if (!locationSelection.coordinates) return list;
+
+    const { latitude, longitude } = locationSelection.coordinates;
+    return list
+      .map((doctor, index) => {
+        if (
+          typeof doctor.clinic_latitude !== 'number'
+          || !Number.isFinite(doctor.clinic_latitude)
+          || typeof doctor.clinic_longitude !== 'number'
+          || !Number.isFinite(doctor.clinic_longitude)
+        ) return { doctor, index, distance: Number.POSITIVE_INFINITY };
+        const toRadians = (degrees: number) => degrees * Math.PI / 180;
+        const latitudeDifference = toRadians(doctor.clinic_latitude - latitude);
+        const longitudeDifference = toRadians(doctor.clinic_longitude - longitude);
+        const haversine = Math.sin(latitudeDifference / 2) ** 2
+          + Math.cos(toRadians(latitude))
+          * Math.cos(toRadians(doctor.clinic_latitude))
+          * Math.sin(longitudeDifference / 2) ** 2;
+        const distance = 6_371_000 * 2 * Math.asin(Math.sqrt(Math.min(1, haversine)));
+        return { doctor, index, distance };
+      })
+      .sort((first, second) => first.distance - second.distance || first.index - second.index)
+      .map(({ doctor }) => doctor);
+  }, [canonicalSearchCity, doctors, locationSelection, searchQuery, urlClinicId]);
 
   const openDoctorDetails = (doctor: DoctorDirectoryItem) => {
     pushPortalHistoryView('doctor-details', { doctorId: doctor.id });
@@ -4373,22 +4415,32 @@ function DoctorBookingDirectoryContent() {
 
       {activeTab === 'DIRECTORY' && (
         <div className="mx-auto mt-5 max-w-5xl px-4 sm:px-6">
-          <div className="relative w-full max-w-3xl">
-            <div className="absolute inset-y-0 left-0 z-10 flex items-center pl-4 text-slate-400">
-              <Search className="h-5 w-5" />
+          <div className="flex w-full flex-col items-stretch gap-3 sm:flex-row sm:items-center">
+            <div className="relative min-w-0 flex-1">
+              <div className="absolute inset-y-0 left-0 z-10 flex items-center pl-4 text-slate-400">
+                <Search className="h-5 w-5" />
+              </div>
+              <label className="sr-only" htmlFor="doctor-directory-search">
+                Search doctors, clinics, specialties, cities, and addresses
+              </label>
+              <IndianCityField
+                id="doctor-directory-search"
+                required={false}
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder="Search doctors, clinics, or cities..."
+                showNoMatches={false}
+                clearable
+                className="w-full min-w-0 rounded-2xl border border-slate-200 bg-white py-3.5 pl-12 pr-12 text-sm text-slate-900 shadow-sm transition-all placeholder-slate-400 focus:border-transparent focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+              />
             </div>
-            <label className="sr-only" htmlFor="doctor-directory-search">
-              Search doctors, clinics, specialties, cities, and addresses
-            </label>
-            <IndianCityField
-              id="doctor-directory-search"
-              required={false}
-              value={searchQuery}
-              onChange={setSearchQuery}
-              placeholder="Search doctors, clinics, or cities..."
-              showNoMatches={false}
-              clearable
-              className="w-full min-w-0 rounded-2xl border border-slate-200 bg-white py-3.5 pl-12 pr-12 text-sm text-slate-900 shadow-sm transition-all placeholder-slate-400 focus:border-transparent focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+            <LocationPicker
+              knownLocations={doctors.map((doctor) => ({
+                city: doctor.clinic_city,
+                latitude: doctor.clinic_latitude,
+                longitude: doctor.clinic_longitude,
+              }))}
+              onSelectionChange={setLocationSelection}
             />
           </div>
         </div>
@@ -4998,9 +5050,9 @@ function DoctorBookingDirectoryContent() {
                           openDoctorDetails(doc);
                         }
                       }}
-                      className="group relative h-full cursor-pointer overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                      className="group relative flex h-full flex-col cursor-pointer overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
                     >
-                  <div className="flex h-full flex-col p-5">
+                  <div className="flex flex-1 flex-col p-5">
                     <div>
                       <div className="flex min-h-12 items-start justify-between gap-2">
                         <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -5093,20 +5145,23 @@ function DoctorBookingDirectoryContent() {
                       </div>
 
                       {getDoctorClosureReason(doc) && (
-                        <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">
-                          Closed today: {getDoctorClosureReason(doc)}
+                        <div className={DOCTOR_CARD_STATUS_BANNER_CLASS}>
+                          <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+                          <span className="min-w-0 break-words">
+                            Closed today: {getDoctorClosureReason(doc)}
+                          </span>
                         </div>
                       )}
 
                       {doc.opd_status === 'PAUSED' && (
-                        <div className="mt-3 flex min-h-12 items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs font-bold leading-4 text-amber-800">
-                          <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-amber-500 animate-ping"></span>
+                        <div className={DOCTOR_CARD_STATUS_BANNER_CLASS}>
+                          <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
                           <span className="min-w-0 break-words">OPD Paused: {doc.broadcast_message || 'Doctor is temporarily delayed.'}</span>
                         </div>
                       )}
                     </div>
 
-                    <div className="mt-4 flex min-w-0 items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                    <div className="mt-auto flex min-w-0 items-center justify-between gap-2 border-t border-slate-100 pt-3">
                       {(doc.waiting_count ?? 0) > 0 ? (
                         <div
                           className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-slate-500"
