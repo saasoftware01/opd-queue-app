@@ -2,6 +2,12 @@ import 'server-only';
 
 import { sendNotification, setVapidDetails } from 'web-push';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  getEstimatedWaitTime,
+  getWaitingPatientsAhead,
+  type WaitTimeToken,
+} from '@/lib/waitTime';
+import { createTicketTrackingCredential } from '@/lib/server/ticket-tracking-link';
 
 export type PatientPushEvent =
   | 'booked'
@@ -9,19 +15,93 @@ export type PatientPushEvent =
   | 'completed'
   | 'cancelled'
   | 'skipped'
-  | 'next-in-line';
+  | 'next-in-line'
+  | 'six-away'
+  | 'three-away';
+
+type PushPurpose = 'transactional' | 'reminder' | 'urgent';
+type PushUrgency = 'very-low' | 'low' | 'normal' | 'high';
+
+interface NotificationAction {
+  action: string;
+  title: string;
+}
+
+interface PushPresentation {
+  urgency: PushUrgency;
+  tag: string;
+  renotify: boolean;
+  requireInteraction: boolean;
+  silent: boolean;
+  vibrate: number[];
+  actions?: NotificationAction[];
+}
+
+interface PushPayload {
+  title: string;
+  body: string;
+  purpose: PushPurpose;
+  bookingId: string;
+  tokenNumber: string;
+  options: PushPresentation;
+  data: { url: string };
+}
+
+interface QueueTicket extends WaitTimeToken {
+  id: string;
+  patient_user_id: string | null;
+  doctor_id: string | null;
+  slot_id: string | null;
+  booking_date: string;
+  notified_6_away: boolean;
+  notified_3_away: boolean;
+  notified_next: boolean;
+}
+
+interface QueueScope {
+  doctorId: string;
+  slotId: string;
+  bookingDate: string;
+}
 
 interface PushSubscriptionRow {
   endpoint: string;
   subscription: Parameters<typeof sendNotification>[0];
 }
 
-interface PushPayload {
-  title: string;
-  body: string;
-  tokenNumber?: string;
-  url: string;
-}
+const PURPOSE_PRESENTATION: Record<PushPurpose, Omit<PushPresentation, 'tag' | 'actions'>> = {
+  transactional: {
+    urgency: 'normal',
+    renotify: true,
+    requireInteraction: false,
+    silent: false,
+    vibrate: [],
+  },
+  reminder: {
+    urgency: 'normal',
+    renotify: true,
+    requireInteraction: false,
+    silent: false,
+    vibrate: [],
+  },
+  urgent: {
+    urgency: 'high',
+    renotify: true,
+    requireInteraction: false,
+    silent: false,
+    vibrate: [250, 100, 250],
+  },
+};
+
+const DEDUPE_COLUMNS: Partial<Record<PatientPushEvent, string>> = {
+  booked: 'notified_booked',
+  completed: 'notified_completed',
+  cancelled: 'notified_cancelled',
+  skipped: 'notified_skipped',
+  'next-in-line': 'notified_next',
+  'six-away': 'notified_6_away',
+  'three-away': 'notified_3_away',
+};
 
 function getVapidConfiguration() {
   const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
@@ -67,44 +147,184 @@ function getVapidConfiguration() {
   }
 }
 
-function getPushPayload(event: PatientPushEvent, tokenNumber: string): PushPayload {
-  const messages: Record<PatientPushEvent, Omit<PushPayload, 'tokenNumber' | 'url'>> = {
-    booked: {
-      title: 'Token booked',
-      body: `Your token ${tokenNumber} is confirmed.`,
-    },
-    called: {
-      title: 'It’s your turn',
-      body: `Token ${tokenNumber} has been called. Please proceed to the consultation room.`,
-    },
-    completed: {
-      title: 'Visit completed',
-      body: `Your consultation for token ${tokenNumber} is complete.`,
-    },
-    cancelled: {
-      title: 'Token cancelled',
-      body: `Your token ${tokenNumber} has been cancelled.`,
-    },
-    skipped: {
-      title: 'Token Skipped',
-      body: `Token ${tokenNumber} was skipped. Please contact clinic reception when you arrive.`,
-    },
-    'next-in-line': {
-      title: 'You Are Next in Line!',
-      body: `Token ${tokenNumber} — please be ready to enter the cabin when called.`,
-    },
-  };
-
-  return {
-    ...messages[event],
-    tokenNumber,
-    url: '/book',
-  };
-}
-
 function getHttpStatus(error: unknown): number | undefined {
   if (typeof error !== 'object' || error === null || !('statusCode' in error)) return undefined;
   return typeof error.statusCode === 'number' ? error.statusCode : undefined;
+}
+
+function getRelatedRecord<T>(relation: T | T[] | null | undefined): T | undefined {
+  return Array.isArray(relation) ? relation[0] : relation || undefined;
+}
+
+function getTrackingUrl(ticketId: string) {
+  const credential = createTicketTrackingCredential(ticketId);
+  return `/book?ticket_id=${encodeURIComponent(credential)}`;
+}
+
+function formatPatientCount(count: number) {
+  return `${count} patient${count === 1 ? '' : 's'}`;
+}
+
+function createPayload(
+  event: PatientPushEvent,
+  ticket: QueueTicket & { doctors?: { clinic_name?: string | null } | { clinic_name?: string | null }[] | null },
+  details: { patientsAhead?: number; estimatedWait?: string | null } = {}
+): PushPayload {
+  const purpose: PushPurpose = ['six-away', 'three-away'].includes(event)
+    ? 'reminder'
+    : ['called', 'skipped', 'next-in-line'].includes(event)
+      ? 'urgent'
+      : 'transactional';
+  const presentation = PURPOSE_PRESENTATION[purpose];
+  const clinicName = getRelatedRecord(ticket.doctors)?.clinic_name?.trim() || 'your clinic';
+  const tokenNumber = ticket.token_code || String(ticket.token_number);
+  let title: string;
+  let body: string;
+  let options: PushPresentation = {
+    ...presentation,
+    tag: `mediqueue-token-${ticket.id}`,
+  };
+
+  switch (event) {
+    case 'booked': {
+      const patientsAhead = details.patientsAhead ?? 0;
+      const estimatedWait = details.estimatedWait || 'not available yet';
+      title = 'Token Booking Confirmed';
+      body = `Your token ${tokenNumber} is confirmed at ${clinicName}. ${formatPatientCount(patientsAhead)} ahead; estimated wait: ${estimatedWait}.`;
+      break;
+    }
+    case 'called':
+      title = 'Your Turn';
+      body = `Token ${tokenNumber} has been called at ${clinicName}. Please proceed to the consultation room.`;
+      options = { ...options, requireInteraction: true };
+      break;
+    case 'completed':
+      title = 'Consultation Completed';
+      body = `Your consultation for token ${tokenNumber} is complete.`;
+      break;
+    case 'cancelled':
+      title = 'Booking Cancelled';
+      body = `Your booking for token ${tokenNumber} was cancelled by you.`;
+      break;
+    case 'skipped':
+      title = 'Token Skipped / Missed';
+      body = `Token ${tokenNumber} was skipped. Open your booking status or contact clinic reception.`;
+      options = {
+        ...options,
+        actions: [{ action: 'view-status', title: 'View status' }],
+      };
+      break;
+    case 'next-in-line': {
+      const patientsAhead = details.patientsAhead ?? 1;
+      title = 'You Are Next in Line!';
+      body = patientsAhead > 0
+        ? `There is ${formatPatientCount(patientsAhead)} ahead of you. Please be ready when token ${tokenNumber} is called.`
+        : `You are first in the queue. Please be ready when token ${tokenNumber} is called.`;
+      break;
+    }
+    case 'six-away':
+    case 'three-away': {
+      const patientsAhead = details.patientsAhead ?? 0;
+      title = `${patientsAhead} ${patientsAhead === 1 ? 'Patient' : 'Patients'} Ahead`;
+      body = `There are ${formatPatientCount(patientsAhead)} ahead of token ${tokenNumber}. Please stay nearby.`;
+      break;
+    }
+  }
+
+  return {
+    title,
+    body,
+    purpose,
+    bookingId: ticket.id,
+    tokenNumber,
+    options,
+    data: { url: getTrackingUrl(ticket.id) },
+  };
+}
+
+async function getTicket(
+  admin: SupabaseClient,
+  ticketId: string,
+  event: PatientPushEvent
+) {
+  const { data: ticket, error } = await admin
+    .from('tickets')
+    .select(`
+      id,
+      patient_user_id,
+      doctor_id,
+      slot_id,
+      booking_date,
+      token_number,
+      token_code,
+      priority,
+      status,
+      created_at,
+      doctors ( clinic_name )
+    `)
+    .eq('id', ticketId)
+    .maybeSingle();
+
+  if (error) throw new Error(`Could not load ticket for ${event} push: ${error.message}`);
+  if (!ticket) throw new Error(`Ticket for ${event} push was not found.`);
+  return ticket as QueueTicket & {
+    doctors?: { clinic_name?: string | null } | { clinic_name?: string | null }[] | null;
+  };
+}
+
+async function getBookingQueueDetails(
+  admin: SupabaseClient,
+  ticket: QueueTicket
+): Promise<{ patientsAhead: number; estimatedWait: string | null }> {
+  if (!ticket.doctor_id || !ticket.slot_id) {
+    return { patientsAhead: 0, estimatedWait: null };
+  }
+
+  const scopeQuery = (status: string[]) => admin
+    .from('tickets')
+    .select('status, token_number, priority, called_at, completed_at, created_at, token_code')
+    .eq('doctor_id', ticket.doctor_id)
+    .eq('slot_id', ticket.slot_id)
+    .eq('booking_date', ticket.booking_date)
+    .in('status', status);
+
+  const [
+    { data: activeTickets, error: activeError },
+    { data: completedTickets, error: completedError },
+  ] = await Promise.all([
+    scopeQuery(['waiting', 'in-consultation']),
+    admin
+      .from('tickets')
+      .select('status, token_number, priority, called_at, completed_at, created_at')
+      .eq('doctor_id', ticket.doctor_id)
+      .eq('slot_id', ticket.slot_id)
+      .eq('booking_date', ticket.booking_date)
+      .eq('status', 'completed')
+      .not('called_at', 'is', null)
+      .not('completed_at', 'is', null)
+      .order('completed_at', { ascending: false, nullsFirst: false })
+      .limit(10),
+  ]);
+
+  if (activeError) {
+    throw new Error(`Could not load the active queue for booking push: ${activeError.message}`);
+  }
+  if (completedError) {
+    throw new Error(`Could not load completed visit times for booking push: ${completedError.message}`);
+  }
+
+  const queueTokens: WaitTimeToken[] = [
+    ...(activeTickets || []),
+    ...(completedTickets || []),
+  ];
+  return {
+    patientsAhead: getWaitingPatientsAhead(ticket, queueTokens),
+    estimatedWait: getEstimatedWaitTime({
+      ticket,
+      queueTokens,
+      now: new Date(),
+    }),
+  };
 }
 
 async function removeExpiredSubscription(
@@ -154,21 +374,50 @@ async function getTicketSubscriptions(
   return [...subscriptions.values()];
 }
 
+async function claimEventNotification(
+  admin: SupabaseClient,
+  ticketId: string,
+  event: PatientPushEvent
+) {
+  const column = DEDUPE_COLUMNS[event];
+  if (!column) return true;
+
+  const updates: Record<string, boolean | string> = { [column]: true };
+  if (event === 'next-in-line') {
+    updates.next_alert_sent_at = new Date().toISOString();
+  }
+
+  let claimQuery = admin
+    .from('tickets')
+    .update(updates)
+    .eq('id', ticketId)
+    .eq(column, false);
+  if (['six-away', 'three-away', 'next-in-line'].includes(event)) {
+    claimQuery = claimQuery.eq('status', 'waiting');
+  }
+
+  const { data, error } = await claimQuery.select('id').maybeSingle();
+  if (error) throw new Error(`Could not claim ${event} notification: ${error.message}`);
+  return Boolean(data);
+}
+
 async function sendToSubscriptions(
   admin: SupabaseClient,
   ticketId: string,
   userId: string | null,
-  tokenNumber: string,
-  event: PatientPushEvent,
+  payload: PushPayload,
   subscriptions: PushSubscriptionRow[]
 ) {
   if (!subscriptions.length) return { sent: 0, failed: 0 };
 
   getVapidConfiguration();
-  const payload = JSON.stringify(getPushPayload(event, tokenNumber));
   const results = await Promise.all(subscriptions.map(async (row) => {
     try {
-      await sendNotification(row.subscription, payload, { TTL: 60, urgency: 'high', timeout: 5000 });
+      await sendNotification(row.subscription, JSON.stringify(payload), {
+        TTL: 60,
+        urgency: payload.options.urgency,
+        timeout: 5000,
+      });
       return 'sent';
     } catch (error) {
       const status = getHttpStatus(error);
@@ -178,7 +427,7 @@ async function sendToSubscriptions(
       }
 
       console.error(
-        `[push] ${event} delivery failed (HTTP ${status ?? 'unknown'}):`,
+        `[push] ${payload.purpose} delivery failed (HTTP ${status ?? 'unknown'}):`,
         error instanceof Error ? error.message : 'Unknown delivery error.'
       );
       return 'failed';
@@ -194,90 +443,116 @@ async function sendToSubscriptions(
 export async function sendPatientTicketPushNotification(
   admin: SupabaseClient,
   ticketId: string,
-  event: PatientPushEvent
+  event: PatientPushEvent,
+  details: { patientsAhead?: number } = {}
 ) {
-  const { data: ticket, error } = await admin
-    .from('tickets')
-    .select('id, patient_user_id, token_code')
-    .eq('id', ticketId)
-    .maybeSingle();
-
-  if (error) throw new Error(`Could not load ticket for ${event} push: ${error.message}`);
-  if (!ticket) throw new Error(`Ticket for ${event} push was not found.`);
-
+  const ticket = await getTicket(admin, ticketId, event);
   const subscriptions = await getTicketSubscriptions(admin, ticket.id, ticket.patient_user_id);
+  if (!subscriptions.length) return { sent: 0, failed: 0 };
+
+  const bookingDetails = event === 'booked'
+    ? await getBookingQueueDetails(admin, ticket)
+    : null;
+  const payload = createPayload(event, ticket, {
+    ...bookingDetails,
+    ...details,
+  });
+
+  if (event !== 'called') {
+    const claimed = await claimEventNotification(admin, ticket.id, event);
+    if (!claimed) return { sent: 0, failed: 0, duplicate: true };
+  }
+
   return sendToSubscriptions(
     admin,
     ticket.id,
     ticket.patient_user_id,
-    ticket.token_code,
-    event,
+    payload,
     subscriptions
   );
+}
+
+export async function sendPatientQueueProgressNotifications(
+  admin: SupabaseClient,
+  scope: QueueScope
+) {
+  const { data: queue, error } = await admin
+    .from('tickets')
+    .select(`
+      id,
+      patient_user_id,
+      doctor_id,
+      slot_id,
+      booking_date,
+      token_number,
+      token_code,
+      priority,
+      status,
+      created_at,
+      notified_6_away,
+      notified_3_away,
+      notified_next
+    `)
+    .eq('doctor_id', scope.doctorId)
+    .eq('slot_id', scope.slotId)
+    .eq('booking_date', scope.bookingDate)
+    .in('status', ['waiting', 'in-consultation']);
+
+  if (error) throw new Error(`Could not load the queue for push reminders: ${error.message}`);
+
+  const queueTickets = (queue || []) as QueueTicket[];
+  const waitingTickets = queueTickets.filter((ticket) => ticket.status === 'waiting');
+  const hasCurrentPatient = queueTickets.some((ticket) => ticket.status === 'in-consultation');
+  const result = { sent: 0, failed: 0 };
+
+  for (const ticket of waitingTickets) {
+    const patientsAhead = getWaitingPatientsAhead(ticket, queueTickets);
+    const events: PatientPushEvent[] = [];
+    if (patientsAhead <= 6 && !ticket.notified_6_away) events.push('six-away');
+    if (patientsAhead <= 3 && !ticket.notified_3_away) events.push('three-away');
+    if (patientsAhead === 0 && !ticket.notified_next) {
+      events.push('next-in-line');
+    }
+
+    for (const event of events) {
+      try {
+        const delivery = await sendPatientTicketPushNotification(admin, ticket.id, event, {
+          patientsAhead: event === 'next-in-line'
+            ? patientsAhead + Number(hasCurrentPatient)
+            : patientsAhead,
+        });
+        result.sent += delivery.sent;
+        result.failed += delivery.failed;
+      } catch (error) {
+        console.error(`[push] Queue ${event} notification could not be sent:`, error);
+        result.failed += 1;
+      }
+    }
+  }
+
+  return result;
 }
 
 export async function sendPatientNextInLineNotification(
   admin: SupabaseClient,
   changedTicketId: string
 ) {
-  const { data: changedTicket, error: changedTicketError } = await admin
+  const { data: ticket, error } = await admin
     .from('tickets')
     .select('doctor_id, slot_id, booking_date')
     .eq('id', changedTicketId)
     .maybeSingle();
 
-  if (changedTicketError) throw new Error(`Could not load queue scope for next-in-line push: ${changedTicketError.message}`);
-  if (!changedTicket?.doctor_id || !changedTicket.slot_id || !changedTicket.booking_date) {
+  if (error) throw new Error(`Could not load queue scope for patient push: ${error.message}`);
+  if (!ticket?.doctor_id || !ticket.slot_id || !ticket.booking_date) {
     return { sent: 0, failed: 0, skipped: 'queue-scope-unavailable' as const };
   }
 
-  const { data: waitingTickets, error: waitingError } = await admin
-    .from('tickets')
-    .select('id, patient_user_id, token_number, token_code, priority, created_at, next_alert_sent_at')
-    .eq('doctor_id', changedTicket.doctor_id)
-    .eq('slot_id', changedTicket.slot_id)
-    .eq('booking_date', changedTicket.booking_date)
-    .eq('status', 'waiting');
-
-  if (waitingError) throw new Error(`Could not load the waiting queue for next-in-line push: ${waitingError.message}`);
-
-  const firstWaitingTicket = (waitingTickets || [])
-    .sort((first, second) =>
-      Number(second.priority === 'emergency') - Number(first.priority === 'emergency')
-      || first.token_number - second.token_number
-      || first.created_at.localeCompare(second.created_at)
-    )[0];
-
-  if (!firstWaitingTicket) return { sent: 0, failed: 0 };
-
-  const subscriptions = await getTicketSubscriptions(
-    admin,
-    firstWaitingTicket.id,
-    firstWaitingTicket.patient_user_id
-  );
-  if (!subscriptions.length) return { sent: 0, failed: 0 };
-  getVapidConfiguration();
-
-  const { data: claim, error: claimError } = await admin
-    .from('tickets')
-    .update({ next_alert_sent_at: new Date().toISOString() })
-    .eq('id', firstWaitingTicket.id)
-    .eq('status', 'waiting')
-    .is('next_alert_sent_at', null)
-    .select('id')
-    .maybeSingle();
-
-  if (claimError) throw new Error(`Could not claim next-in-line notification: ${claimError.message}`);
-  if (!claim) return { sent: 0, failed: 0, duplicate: true };
-
-  return sendToSubscriptions(
-    admin,
-    firstWaitingTicket.id,
-    firstWaitingTicket.patient_user_id,
-    firstWaitingTicket.token_code,
-    'next-in-line',
-    subscriptions
-  );
+  return sendPatientQueueProgressNotifications(admin, {
+    doctorId: ticket.doctor_id,
+    slotId: ticket.slot_id,
+    bookingDate: ticket.booking_date,
+  });
 }
 
 export async function sendPatientPushTestNotification(admin: SupabaseClient, userId: string) {
@@ -291,7 +566,14 @@ export async function sendPatientPushTestNotification(admin: SupabaseClient, use
   const testPayload: PushPayload = {
     title: 'Push notification test',
     body: 'Your browser is receiving push notifications.',
-    url: '/book',
+    purpose: 'transactional',
+    bookingId: `test-${userId}`,
+    tokenNumber: '',
+    options: {
+      ...PURPOSE_PRESENTATION.transactional,
+      tag: `mediqueue-test-${userId}`,
+    },
+    data: { url: '/book' },
   };
   if (!subscriptions?.length) return { sent: 0, failed: 0 };
 
@@ -300,7 +582,7 @@ export async function sendPatientPushTestNotification(admin: SupabaseClient, use
     try {
       await sendNotification(row.subscription, JSON.stringify(testPayload), {
         TTL: 60,
-        urgency: 'high',
+        urgency: testPayload.options.urgency,
         timeout: 5000,
       });
       return 'sent';

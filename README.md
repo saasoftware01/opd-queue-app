@@ -26,7 +26,9 @@ to read the queue, so keep that key out of browser-exposed environment variables
 
 Apply the Supabase migrations `supabase/migrations/20261108000200_add_patient_call_alerts.sql`
 `supabase/migrations/20261230000200_add_patient_push_devices.sql`, and
-`supabase/migrations/20261230000300_add_next_line_push_guard.sql`.
+`supabase/migrations/20261230000300_add_next_line_push_guard.sql`,
+`supabase/migrations/20261231000100_add_typed_patient_push_notifications.sql`, and
+`supabase/migrations/20261231000200_notify_reactivated_next_ticket.sql`.
 Copy the VAPID public and private keys from `npx web-push generate-vapid-keys` into
 `NEXT_PUBLIC_VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`. Set `VAPID_SUBJECT` to a
 valid `mailto:` or website contact, and set `SUPABASE_SERVICE_ROLE_KEY` to the
@@ -38,7 +40,9 @@ Patients must sign in and turn on **Call alerts** in the profile menu. The devic
 subscription is saved for the signed-in account and applies to its active and future
 tokens; turning the toggle off removes it for that device. In development, use
 **Send test notification** below the toggle to verify delivery.
-The chime plays only on the reception device; the patient's mobile receives a silent push notification.
+The chime plays only on the reception device; patient push notifications are displayed as regular
+notifications, with vibration reserved for urgent queue updates. Browser and operating-system
+notification settings still control whether a banner appears immediately.
 Background push requires HTTPS, browser notification permission, and VAPID setup.
 On iOS, the patient portal must be added to the Home Screen for Web Push support.
 
