@@ -131,7 +131,14 @@ export default function RegisterClinicPage() {
       return;
     }
 
-    const city = getCanonicalIndianCity(clinicCity);
+    let city: string | null;
+    try {
+      city = await getCanonicalIndianCity(clinicCity);
+    } catch (error: unknown) {
+      console.error('Loading Indian city data for clinic registration failed:', error);
+      setErrorMsg('Unable to load Indian city suggestions. Please try again.');
+      return;
+    }
     if (!city) {
       setErrorMsg('Select a city from the Indian city suggestions.');
       return;

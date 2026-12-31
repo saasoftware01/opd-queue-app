@@ -1709,7 +1709,16 @@ export default function ReceptionDeskPage() {
       setDoctorEditError('Clinic name is required.');
       return;
     }
-    const city = currentClinic ? getCanonicalIndianCity(clinicCity) : null;
+    let city: string | null = null;
+    if (currentClinic) {
+      try {
+        city = await getCanonicalIndianCity(clinicCity);
+      } catch (error: unknown) {
+        console.error('Loading Indian city data for clinic profile update failed:', error);
+        setDoctorEditError('Unable to load Indian city suggestions. Please try again.');
+        return;
+      }
+    }
     const address = clinicAddress.trim();
     if (currentClinic && !city) {
       setDoctorEditError('Select a clinic city from the Indian city suggestions.');
