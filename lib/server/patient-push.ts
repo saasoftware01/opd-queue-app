@@ -8,6 +8,7 @@ import {
   type WaitTimeToken,
 } from '@/lib/waitTime';
 import { createTicketTrackingCredential } from '@/lib/server/ticket-tracking-link';
+import { isPatientLocale, translatePatientMessage, type PatientLocale } from '@/lib/i18n/patient-messages';
 
 export type PatientPushEvent =
   | 'booked'
@@ -40,6 +41,7 @@ interface PushPresentation {
 interface PushPayload {
   title: string;
   body: string;
+  lang: PatientLocale;
   purpose: PushPurpose;
   bookingId: string;
   tokenNumber: string;
@@ -67,6 +69,7 @@ interface QueueScope {
 interface PushSubscriptionRow {
   endpoint: string;
   subscription: Parameters<typeof sendNotification>[0];
+  locale: PatientLocale;
 }
 
 const PURPOSE_PRESENTATION: Record<PushPurpose, Omit<PushPresentation, 'tag' | 'actions'>> = {
@@ -161,14 +164,30 @@ function getTrackingUrl(ticketId: string) {
   return `/book?ticket_id=${encodeURIComponent(credential)}`;
 }
 
-function formatPatientCount(count: number) {
-  return `${count} patient${count === 1 ? '' : 's'}`;
+function formatPatientCount(count: number, locale: PatientLocale) {
+  const formattedCount = new Intl.NumberFormat(locale === 'hi' ? 'hi-IN' : 'en-IN', {
+    maximumFractionDigits: 0,
+  }).format(count);
+  return locale === 'hi'
+    ? `${formattedCount} पेशेंट`
+    : `${formattedCount} patient${count === 1 ? '' : 's'}`;
+}
+
+function formatPatientWaitTime(wait: string, locale: PatientLocale): string {
+  if (locale === 'en') return wait;
+  return wait
+    .replace(/\bNow serving\b/g, translatePatientMessage(locale, 'Now serving'))
+    .replace(/\bhrs\b/g, 'घंटे')
+    .replace(/\bhr\b/g, 'घंटा')
+    .replace(/\bmin\b/g, 'मिनट')
+    .replace(/\d+/g, (digits) => Number(digits).toLocaleString('hi-IN'));
 }
 
 function createPayload(
   event: PatientPushEvent,
   ticket: QueueTicket & { doctors?: { clinic_name?: string | null } | { clinic_name?: string | null }[] | null },
-  details: { patientsAhead?: number; estimatedWait?: string | null } = {}
+  details: { patientsAhead?: number; estimatedWait?: string | null } = {},
+  locale: PatientLocale = 'en'
 ): PushPayload {
   const purpose: PushPurpose = ['six-away', 'three-away'].includes(event)
     ? 'reminder'
@@ -176,10 +195,12 @@ function createPayload(
       ? 'urgent'
       : 'transactional';
   const presentation = PURPOSE_PRESENTATION[purpose];
-  const clinicName = getRelatedRecord(ticket.doctors)?.clinic_name?.trim() || 'your clinic';
+  const clinicName = getRelatedRecord(ticket.doctors)?.clinic_name?.trim()
+    || translatePatientMessage(locale, 'your clinic');
   const tokenNumber = ticket.token_code || String(ticket.token_number);
   let title: string;
   let body: string;
+  const values: Record<string, string | number> = {};
   let options: PushPresentation = {
     ...presentation,
     tag: `mediqueue-token-${ticket.id}`,
@@ -188,52 +209,83 @@ function createPayload(
   switch (event) {
     case 'booked': {
       const patientsAhead = details.patientsAhead ?? 0;
-      const estimatedWait = details.estimatedWait || 'not available yet';
       title = 'Token Booking Confirmed';
-      body = `Your token ${tokenNumber} is confirmed at ${clinicName}. ${formatPatientCount(patientsAhead)} ahead; estimated wait: ${estimatedWait}.`;
+      body = 'Your token {token} is confirmed at {clinic}. {patients} ahead; estimated wait: {wait}.';
+      values['patients'] = formatPatientCount(patientsAhead, locale);
+      values['wait'] = details.estimatedWait
+        ? formatPatientWaitTime(details.estimatedWait, locale)
+        : translatePatientMessage(locale, 'not available yet');
       break;
     }
     case 'called':
       title = 'Your Turn';
-      body = `Token ${tokenNumber} has been called at ${clinicName}. Please proceed to the consultation room.`;
+      body = 'Token {token} has been called at {clinic}. Please proceed to the consultation room.';
       options = { ...options, requireInteraction: true };
       break;
     case 'completed':
       title = 'Consultation Completed';
-      body = `Your consultation for token ${tokenNumber} is complete.`;
+      body = 'Your consultation for token {token} is complete.';
       break;
     case 'cancelled':
       title = 'Booking Cancelled';
-      body = `Your booking for token ${tokenNumber} was cancelled by you.`;
+      body = 'Your booking for token {token} was cancelled by you.';
       break;
     case 'skipped':
       title = 'Token Skipped / Missed';
-      body = `Token ${tokenNumber} was skipped. Open your booking status or contact clinic reception.`;
+      body = 'Token {token} was skipped. Open your booking status or contact clinic reception.';
       options = {
         ...options,
-        actions: [{ action: 'view-status', title: 'View status' }],
+        actions: [{ action: 'view-status', title: translatePatientMessage(locale, 'View status') }],
       };
       break;
     case 'next-in-line': {
       const patientsAhead = details.patientsAhead ?? 1;
       title = 'You Are Next in Line!';
       body = patientsAhead > 0
-        ? `There is ${formatPatientCount(patientsAhead)} ahead of you. Please be ready when token ${tokenNumber} is called.`
-        : `You are first in the queue. Please be ready when token ${tokenNumber} is called.`;
+        ? patientsAhead === 1
+          ? 'There is {patients} ahead of you. Please be ready when token {token} is called.'
+          : 'There are {patients} ahead of you. Please be ready when token {token} is called.'
+        : 'You are first in the queue. Please be ready when token {token} is called.';
+      values['patients'] = formatPatientCount(patientsAhead, locale);
       break;
     }
     case 'six-away':
     case 'three-away': {
       const patientsAhead = details.patientsAhead ?? 0;
-      title = `${patientsAhead} ${patientsAhead === 1 ? 'Patient' : 'Patients'} Ahead`;
-      body = `There are ${formatPatientCount(patientsAhead)} ahead of token ${tokenNumber}. Please stay nearby.`;
+      title = '{count} {patientLabel} Ahead';
+      body = 'There are {patients} ahead of token {token}. Please stay nearby.';
+      values['count'] = new Intl.NumberFormat(locale === 'hi' ? 'hi-IN' : 'en-IN', {
+        maximumFractionDigits: 0,
+      }).format(patientsAhead);
+      values['patients'] = formatPatientCount(patientsAhead, locale);
       break;
     }
   }
 
   return {
-    title,
-    body,
+    title: translatePatientMessage(locale, title, {
+      count: new Intl.NumberFormat(locale === 'hi' ? 'hi-IN' : 'en-IN', {
+        maximumFractionDigits: 0,
+      }).format(details.patientsAhead ?? 0),
+      patientLabel: locale === 'hi'
+        ? 'पेशेंट'
+        : (details.patientsAhead ?? 0) === 1 ? 'Patient' : 'Patients',
+    }),
+    body: translatePatientMessage(locale, body, {
+      token: tokenNumber,
+      clinic: clinicName,
+      count: new Intl.NumberFormat(locale === 'hi' ? 'hi-IN' : 'en-IN', {
+        maximumFractionDigits: 0,
+      }).format(details.patientsAhead ?? 0),
+      patients: values['patients'] ?? formatPatientCount(details.patientsAhead ?? 0, locale),
+      wait: values['wait'] ?? (
+        details.estimatedWait
+          ? formatPatientWaitTime(details.estimatedWait, locale)
+          : translatePatientMessage(locale, 'not available yet')
+      ),
+      patientLabel: (details.patientsAhead ?? 0) === 1 ? 'Patient' : 'Patients',
+    }),
+    lang: locale,
     purpose,
     bookingId: ticket.id,
     tokenNumber,
@@ -355,10 +407,14 @@ async function getTicketSubscriptions(
   if (userId) {
     const { data, error } = await admin
       .from('patient_push_devices')
-      .select('endpoint, subscription')
+      .select('endpoint, subscription, preferred_locale')
       .eq('user_id', userId);
     if (error) throw new Error(`Could not load patient push devices: ${error.message}`);
-    deviceRows.push(...(data || []));
+    deviceRows.push(...(data || []).map((row) => ({
+      endpoint: row.endpoint,
+      subscription: row.subscription,
+      locale: isPatientLocale(row.preferred_locale) ? row.preferred_locale : 'en',
+    })));
   }
 
   const { data: legacyRows, error: legacyError } = await admin
@@ -368,8 +424,16 @@ async function getTicketSubscriptions(
   if (legacyError) throw new Error(`Could not load patient ticket subscriptions: ${legacyError.message}`);
 
   const subscriptions = new Map<string, PushSubscriptionRow>();
-  for (const row of [...deviceRows, ...(legacyRows || [])]) {
+  for (const row of deviceRows) {
     subscriptions.set(row.endpoint, row);
+  }
+  for (const row of legacyRows || []) {
+    const current = subscriptions.get(row.endpoint);
+    subscriptions.set(row.endpoint, {
+      endpoint: row.endpoint,
+      subscription: row.subscription,
+      locale: current?.locale || 'en',
+    });
   }
   return [...subscriptions.values()];
 }
@@ -405,13 +469,14 @@ async function sendToSubscriptions(
   admin: SupabaseClient,
   ticketId: string,
   userId: string | null,
-  payload: PushPayload,
+  createLocalizedPayload: (locale: PatientLocale) => PushPayload,
   subscriptions: PushSubscriptionRow[]
 ) {
   if (!subscriptions.length) return { sent: 0, failed: 0 };
 
   getVapidConfiguration();
   const results = await Promise.all(subscriptions.map(async (row) => {
+    const payload = createLocalizedPayload(row.locale);
     try {
       await sendNotification(row.subscription, JSON.stringify(payload), {
         TTL: 60,
@@ -453,10 +518,10 @@ export async function sendPatientTicketPushNotification(
   const bookingDetails = event === 'booked'
     ? await getBookingQueueDetails(admin, ticket)
     : null;
-  const payload = createPayload(event, ticket, {
+  const detailsForPayload = {
     ...bookingDetails,
     ...details,
-  });
+  };
 
   if (event !== 'called') {
     const claimed = await claimEventNotification(admin, ticket.id, event);
@@ -467,7 +532,7 @@ export async function sendPatientTicketPushNotification(
     admin,
     ticket.id,
     ticket.patient_user_id,
-    payload,
+    (locale) => createPayload(event, ticket, detailsForPayload, locale),
     subscriptions
   );
 }
@@ -558,27 +623,29 @@ export async function sendPatientNextInLineNotification(
 export async function sendPatientPushTestNotification(admin: SupabaseClient, userId: string) {
   const { data: subscriptions, error } = await admin
     .from('patient_push_devices')
-    .select('endpoint, subscription')
+    .select('endpoint, subscription, preferred_locale')
     .eq('user_id', userId);
 
   if (error) throw new Error(`Could not load push devices for test: ${error.message}`);
 
-  const testPayload: PushPayload = {
-    title: 'Push notification test',
-    body: 'Your browser is receiving push notifications.',
-    purpose: 'transactional',
-    bookingId: `test-${userId}`,
-    tokenNumber: '',
-    options: {
-      ...PURPOSE_PRESENTATION.transactional,
-      tag: `mediqueue-test-${userId}`,
-    },
-    data: { url: '/book' },
-  };
   if (!subscriptions?.length) return { sent: 0, failed: 0 };
 
   getVapidConfiguration();
   const results = await Promise.all(subscriptions.map(async (row) => {
+    const locale = isPatientLocale(row.preferred_locale) ? row.preferred_locale : 'en';
+    const testPayload: PushPayload = {
+      title: translatePatientMessage(locale, 'Push notification test'),
+      body: translatePatientMessage(locale, 'Your browser is receiving push notifications.'),
+      lang: locale,
+      purpose: 'transactional',
+      bookingId: `test-${userId}`,
+      tokenNumber: '',
+      options: {
+        ...PURPOSE_PRESENTATION.transactional,
+        tag: `mediqueue-test-${userId}`,
+      },
+      data: { url: '/book' },
+    };
     try {
       await sendNotification(row.subscription, JSON.stringify(testPayload), {
         TTL: 60,

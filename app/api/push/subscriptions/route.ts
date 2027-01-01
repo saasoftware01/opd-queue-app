@@ -1,4 +1,5 @@
 import { authenticatePushRequest, isPushAuthFailure } from '@/lib/server/push-auth';
+import { isPatientLocale } from '@/lib/i18n/patient-messages';
 
 interface PushSubscriptionPayload {
   endpoint?: unknown;
@@ -20,7 +21,7 @@ export async function POST(request: Request) {
     return Response.json({ error: 'Background push notifications are not configured.' }, { status: 503 });
   }
 
-  let body: { ticketId?: unknown; subscription?: PushSubscriptionPayload };
+  let body: { ticketId?: unknown; subscription?: PushSubscriptionPayload; locale?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -28,12 +29,14 @@ export async function POST(request: Request) {
   }
 
   const ticketId = typeof body.ticketId === 'string' ? body.ticketId : '';
+  const locale = body.locale === undefined ? 'en' : body.locale;
   const subscription = body.subscription;
   const endpoint = typeof subscription?.endpoint === 'string' ? subscription.endpoint : '';
   const p256dh = subscription?.keys?.p256dh;
   const keyAuth = subscription?.keys?.auth;
 
   if ((body.ticketId !== undefined && typeof body.ticketId !== 'string')
+    || !isPatientLocale(locale)
     || !endpoint.startsWith('https://')
     || typeof p256dh !== 'string' || typeof keyAuth !== 'string') {
     return Response.json({ error: 'A valid push subscription is required.' }, { status: 400 });
@@ -81,6 +84,7 @@ export async function POST(request: Request) {
       user_id: auth.user.id,
       endpoint,
       subscription,
+      preferred_locale: locale,
     }, { onConflict: 'user_id,endpoint' });
 
   if (saveError) {

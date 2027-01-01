@@ -2,6 +2,7 @@
 
 import { useState, type InputHTMLAttributes } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
+import { usePatientLocale } from '@/lib/i18n/patient-i18n';
 
 interface PasswordInputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'type'> {
   toggleClassName?: string;
@@ -13,6 +14,7 @@ export default function PasswordInput({
   disabled,
   ...inputProps
 }: PasswordInputProps) {
+  const { t } = usePatientLocale();
   const [visible, setVisible] = useState(false);
 
   return (
@@ -25,9 +27,9 @@ export default function PasswordInput({
       />
       <button
         type="button"
-        aria-label={visible ? 'Hide password' : 'Show password'}
+        aria-label={t(visible ? 'Hide password' : 'Show password')}
         aria-pressed={visible}
-        title={visible ? 'Hide password' : 'Show password'}
+        title={t(visible ? 'Hide password' : 'Show password')}
         disabled={disabled}
         onClick={() => setVisible((current) => !current)}
         className={toggleClassName ?? 'absolute inset-y-0 right-0 inline-flex items-center px-3 text-slate-400 transition-colors hover:text-slate-600 disabled:cursor-not-allowed disabled:opacity-50'}

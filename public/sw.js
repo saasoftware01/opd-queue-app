@@ -11,6 +11,7 @@ self.addEventListener('push', (event) => {
   const notificationConfig = payload.options && typeof payload.options === 'object'
     ? payload.options
     : {};
+  const locale = payload.lang === 'hi' ? 'hi' : 'en';
   const actions = Array.isArray(notificationConfig.actions)
     ? notificationConfig.actions
       .filter((action) => action && typeof action.action === 'string' && typeof action.title === 'string')
@@ -20,7 +21,10 @@ self.addEventListener('push', (event) => {
     ? payload.data.url
     : payload.url;
   const options = {
-    body: payload.body || 'You have an update about your token.',
+    body: payload.body || (locale === 'hi'
+      ? 'आपके टोकन के बारे में नया अपडेट है।'
+      : 'You have an update about your token.'),
+    lang: locale === 'hi' ? 'hi-IN' : 'en-IN',
     icon: '/favicon.ico',
     badge: '/favicon.ico',
     tag: notificationConfig.tag || `mediqueue-token-${payload.bookingId || payload.tokenNumber || 'update'}`,
@@ -32,7 +36,8 @@ self.addEventListener('push', (event) => {
     data: { url: requestedUrl || '/book' },
   };
 
-  event.waitUntil(self.registration.showNotification(payload.title || 'Token update', options));
+  const fallbackTitle = locale === 'hi' ? 'टोकन का अपडेट' : 'Token update';
+  event.waitUntil(self.registration.showNotification(payload.title || fallbackTitle, options));
 });
 
 self.addEventListener('notificationclick', (event) => {

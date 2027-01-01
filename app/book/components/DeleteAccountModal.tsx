@@ -1,6 +1,7 @@
 'use client';
 
 import { Trash2 } from 'lucide-react';
+import { usePatientLocale } from '@/lib/i18n/patient-i18n';
 
 interface DeleteAccountModalProps {
   open: boolean;
@@ -17,6 +18,7 @@ export default function DeleteAccountModal({
   onCancel,
   onConfirm,
 }: DeleteAccountModalProps) {
+  const { t } = usePatientLocale();
   if (!open) return null;
 
   return (
@@ -33,16 +35,16 @@ export default function DeleteAccountModal({
           </div>
           <div className="mt-4">
             <h3 id="patient-delete-confirmation-title" className="text-base font-bold text-slate-900">
-              Schedule account deletion?
+              {t('Schedule account deletion?')}
             </h3>
             <p className="mt-2 text-xs leading-5 text-slate-500">
-              Your account will be scheduled for permanent deletion in 30 days. Sign in or verify your mobile by WhatsApp before then to restore it. You cannot request deletion while you have a waiting or in-consultation token.
+              {t('Your account will be scheduled for permanent deletion in 30 days. Sign in or verify your mobile by WhatsApp before then to restore it. You cannot request deletion while you have a waiting or in-consultation token.')}
             </p>
           </div>
         </div>
         {errorMessage && (
           <p role="alert" className="mt-4 rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
-            {errorMessage}
+            {t(errorMessage)}
           </p>
         )}
         <div className="mt-6 flex justify-center gap-3">
@@ -52,7 +54,7 @@ export default function DeleteAccountModal({
             disabled={loading}
             className="cursor-pointer rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Keep account
+            {t('Keep account')}
           </button>
           <button
             type="button"
@@ -60,7 +62,7 @@ export default function DeleteAccountModal({
             disabled={loading}
             className="cursor-pointer rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {loading ? 'Scheduling...' : 'Schedule deletion'}
+            {t(loading ? 'Scheduling...' : 'Schedule deletion')}
           </button>
         </div>
       </div>

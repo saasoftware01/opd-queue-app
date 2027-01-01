@@ -5,6 +5,15 @@ import { usePathname, useRouter } from 'next/navigation';
 import { Clock3, LoaderCircle, LogOut, RefreshCw } from 'lucide-react';
 import type { SessionRole } from '@/lib/server/auth-session';
 import LogoutConfirmModal from '@/app/components/LogoutConfirmModal';
+import {
+  PATIENT_LOCALE_CHANGE_EVENT,
+  PATIENT_LOCALE_STORAGE_KEY,
+} from '@/lib/i18n/patient-i18n';
+import {
+  isPatientLocale,
+  translatePatientMessage,
+  type PatientLocale,
+} from '@/lib/i18n/patient-messages';
 
 interface SessionSnapshot {
   role: SessionRole;
@@ -41,11 +50,14 @@ function getHistoryStateRecord(state: unknown): Record<string, unknown> {
     : {};
 }
 
-function formatCountdown(milliseconds: number): string {
+function formatCountdown(milliseconds: number, locale: PatientLocale): string {
   const totalSeconds = Math.max(0, Math.ceil(milliseconds / 1000));
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
-  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+  const countdown = `${minutes}:${String(seconds).padStart(2, '0')}`;
+  return locale === 'hi'
+    ? countdown.replace(/\d/g, (digit) => '०१२३४५६७८९'[Number(digit)])
+    : countdown;
 }
 
 async function signOutLocal(role: SessionRole): Promise<string | null> {
@@ -98,11 +110,13 @@ async function signOutLocal(role: SessionRole): Promise<string | null> {
 
 function RootBackLogoutGuard({
   role,
+  locale,
   loggingOut,
   onConfirmLogout,
   onCancelLogout,
 }: {
   role: SessionRole;
+  locale?: PatientLocale;
   loggingOut: boolean;
   onConfirmLogout: () => void;
   onCancelLogout: () => void;
@@ -204,6 +218,7 @@ function RootBackLogoutGuard({
       onConfirm={onConfirmLogout}
       loading={loggingOut}
       rootBackGuard
+      locale={locale}
     />
   );
 }
@@ -212,6 +227,7 @@ export default function SessionWatcher() {
   const pathname = usePathname();
   const router = useRouter();
   const [session, setSession] = useState<SessionSnapshot | null>(null);
+  const [patientLocale, setPatientLocale] = useState<PatientLocale>('en');
   const [now, setNow] = useState(0);
   const [extending, setExtending] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -219,6 +235,31 @@ export default function SessionWatcher() {
   const lastKnownRole = useRef<SessionRole | null>(null);
   const handlingExpiry = useRef(false);
   const handlingRootBackLogout = useRef(false);
+
+  useEffect(() => {
+    const restoreLocale = () => {
+      try {
+        const savedLocale = window.localStorage.getItem(PATIENT_LOCALE_STORAGE_KEY);
+        setPatientLocale(isPatientLocale(savedLocale) ? savedLocale : 'en');
+      } catch (error) {
+        console.error('Could not restore the patient portal language preference:', error);
+        setPatientLocale('en');
+      }
+    };
+    const handleLocaleChange = (event: Event) => {
+      const selectedLocale = (event as CustomEvent<unknown>).detail;
+      if (isPatientLocale(selectedLocale)) setPatientLocale(selectedLocale);
+      else restoreLocale();
+    };
+
+    restoreLocale();
+    window.addEventListener('storage', restoreLocale);
+    window.addEventListener(PATIENT_LOCALE_CHANGE_EVENT, handleLocaleChange);
+    return () => {
+      window.removeEventListener('storage', restoreLocale);
+      window.removeEventListener(PATIENT_LOCALE_CHANGE_EVENT, handleLocaleChange);
+    };
+  }, []);
 
   const resetRootBackLogout = useCallback(() => {
     setLoggingOut(false);
@@ -489,6 +530,7 @@ export default function SessionWatcher() {
         <RootBackLogoutGuard
           key={pathname}
           role={rootHomeRole}
+          locale={rootHomeRole === 'patient' ? patientLocale : undefined}
           loggingOut={loggingOut}
           onConfirmLogout={() => void confirmRootBackLogout(rootHomeRole)}
           onCancelLogout={resetRootBackLogout}
@@ -500,14 +542,32 @@ export default function SessionWatcher() {
           <div className="flex items-start gap-3">
             <Clock3 className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
             <div className="min-w-0 flex-1">
-              <h2 id="session-warning-title" className="font-bold text-slate-900">Extend Session?</h2>
+              <h2 id="session-warning-title" className="font-bold text-slate-900">
+                {session.role === 'patient'
+                  ? translatePatientMessage(patientLocale, 'Extend Session?')
+                  : 'Extend Session?'}
+              </h2>
               <p className="mt-1 text-sm text-slate-600">
-                Your session expires in <span className="font-semibold tabular-nums">{formatCountdown(remainingMs)}</span>.
+                {session.role === 'patient'
+                  ? translatePatientMessage(patientLocale, 'Your session expires in {time}.', {
+                    time: formatCountdown(remainingMs, patientLocale),
+                  })
+                  : <>Your session expires in <span className="font-semibold tabular-nums">{formatCountdown(remainingMs, 'en')}</span>.</>}
               </p>
               {maxReached && (
-                <p className="mt-1 text-xs text-slate-500">You will need to sign in again when the timer ends.</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {session.role === 'patient'
+                    ? translatePatientMessage(patientLocale, 'You will need to sign in again when the timer ends.')
+                    : 'You will need to sign in again when the timer ends.'}
+                </p>
               )}
-              {errorMessage && <p className="mt-2 text-xs font-medium text-rose-700" role="alert">{errorMessage}</p>}
+              {errorMessage && (
+                <p className="mt-2 text-xs font-medium text-rose-700" role="alert">
+                  {session.role === 'patient'
+                    ? translatePatientMessage(patientLocale, errorMessage)
+                    : errorMessage}
+                </p>
+              )}
             </div>
           </div>
           <div className="mt-4 flex flex-wrap justify-end gap-2">
@@ -519,7 +579,9 @@ export default function SessionWatcher() {
                 className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
               >
                 {extending ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-                Extend Session
+                {session.role === 'patient'
+                  ? translatePatientMessage(patientLocale, 'Extend Session')
+                  : 'Extend Session'}
               </button>
             )}
             <button
@@ -529,7 +591,9 @@ export default function SessionWatcher() {
               className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-slate-300 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
             >
               {loggingOut ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <LogOut className="h-4 w-4" />}
-              Log Out
+              {session.role === 'patient'
+                ? translatePatientMessage(patientLocale, 'Log Out')
+                : 'Log Out'}
             </button>
           </div>
         </section>

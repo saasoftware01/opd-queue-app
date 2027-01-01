@@ -1,5 +1,11 @@
 import type { ReactNode } from 'react';
 import { formatOpdTime } from '@/lib/opd-schedule';
+import { usePatientLocale } from '@/lib/i18n/patient-i18n';
+import {
+  formatPatientRoomLabel,
+  translatePatientScheduleText,
+  translatePatientShiftName,
+} from '@/lib/i18n/patient-messages';
 
 export type PrintableReceiptDetails =
   | { kind: 'free' }
@@ -36,26 +42,26 @@ interface PrintableTokenSlipProps {
   isCancelled?: boolean;
 }
 
-function formatVisitDate(value: string) {
+function formatVisitDate(value: string, locale: 'en' | 'hi') {
   const date = new Date(`${value}T12:00:00+05:30`);
   return Number.isNaN(date.getTime())
     ? value
-    : date.toLocaleDateString('en-IN', { dateStyle: 'long', timeZone: 'Asia/Kolkata' });
+    : date.toLocaleDateString(locale === 'hi' ? 'hi-IN' : 'en-IN', { dateStyle: 'long', timeZone: 'Asia/Kolkata' });
 }
 
-function formatTimestamp(value: string) {
+function formatTimestamp(value: string, locale: 'en' | 'hi') {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
     ? '—'
-    : date.toLocaleString('en-IN', {
+    : date.toLocaleString(locale === 'hi' ? 'hi-IN' : 'en-IN', {
         dateStyle: 'medium',
         timeStyle: 'short',
         timeZone: 'Asia/Kolkata',
       });
 }
 
-function formatCurrency(value: number) {
-  return new Intl.NumberFormat('en-IN', {
+function formatCurrency(value: number, locale: 'en' | 'hi') {
+  return new Intl.NumberFormat(locale === 'hi' ? 'hi-IN' : 'en-IN', {
     style: 'currency',
     currency: 'INR',
     minimumFractionDigits: 2,
@@ -100,6 +106,7 @@ export default function PrintableTokenSlip({
   originalPaidAt = null,
   isCancelled = false,
 }: PrintableTokenSlipProps) {
+  const { locale, t } = usePatientLocale();
   const paidReceipt = payment?.kind === 'paid' ? payment : null;
   const invoiceNo = paidReceipt?.invoice_no || originalInvoiceNo || '';
   const paymentId = paidReceipt?.razorpay_payment_id || originalPaymentId || '';
@@ -110,9 +117,15 @@ export default function PrintableTokenSlip({
   const printedDoctorName = doctorName.replace(/\s+\(\d+\)\s*$/, '');
   const shiftTimes = [startTime, endTime]
     .filter(Boolean)
-    .map((time) => formatOpdTime(time.slice(0, 5)))
+    .map((time) => translatePatientScheduleText(locale, formatOpdTime(time.slice(0, 5))))
     .join(' - ');
-  const visitShift = [slotName, shiftTimes].filter(Boolean).join(' | ');
+  const visitShift = [
+    translatePatientShiftName(locale, slotName),
+    shiftTimes,
+  ].filter(Boolean).join(' | ');
+  const roomLabel = roomNumber
+    ? ` (${formatPatientRoomLabel(locale, roomNumber)})`
+    : '';
 
   return (
     <section
@@ -124,59 +137,58 @@ export default function PrintableTokenSlip({
         <header className="border-b-2 border-slate-900 pb-5 text-center">
           <p className="text-2xl font-black tracking-tight text-black">MediQueue</p>
           <h1 className="mt-2 text-lg font-bold text-black">
-            {isPaid ? 'Payment Receipt / Invoice' : 'Token Slip / Booking Confirmation'}
+            {isPaid ? t('Payment Receipt / Invoice') : t('Token Slip / Booking Confirmation')}
           </h1>
           <div className="mt-4 flex flex-wrap justify-center gap-x-8 gap-y-1 text-sm text-black">
-            <p><span className="font-semibold">Booking ID:</span> {shortBookingId}</p>
-            <p><span className="font-semibold">Token No:</span> {tokenCode}</p>
+            <p><span className="font-semibold">{t('Booking ID:')}</span> {shortBookingId}</p>
+            <p><span className="font-semibold">{t('Token No:')}</span> {tokenCode}</p>
           </div>
         </header>
 
         <section className="mt-6">
-          <h2 className="mb-2 text-xs font-bold uppercase tracking-[0.14em] text-slate-700">Visit Details</h2>
+          <h2 className="mb-2 text-xs font-bold uppercase tracking-[0.14em] text-slate-700">{t('Visit Details')}</h2>
           <dl className="border-y border-slate-300">
-            <Detail label="Clinic">{clinicName}</Detail>
-            <Detail label="Doctor">{printedDoctorName}{roomNumber ? ` (${roomNumber})` : ''}</Detail>
-            <Detail label="Shift">{visitShift || 'OPD'}</Detail>
-            <Detail label="Visit Date">{formatVisitDate(visitDate)}</Detail>
-            <Detail label="Patient">{patientName}</Detail>
-            {maskPhone(phone) && <Detail label="Phone">{maskPhone(phone)}</Detail>}
+            <Detail label={t('Clinic')}>{clinicName}</Detail>
+            <Detail label={t('Doctor')}>{printedDoctorName}{roomLabel}</Detail>
+            <Detail label={t('Shift')}>{visitShift || t('OPD')}</Detail>
+            <Detail label={t('Visit Date')}>{formatVisitDate(visitDate, locale)}</Detail>
+            <Detail label={t('Patient')}>{patientName}</Detail>
+            {maskPhone(phone) && <Detail label={t('Phone')}>{maskPhone(phone)}</Detail>}
           </dl>
         </section>
 
         <section className="mt-6 border border-slate-400 p-4">
-          <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-slate-700">Payment Status</h2>
+          <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-slate-700">{t('Payment Status')}</h2>
           {isPaid ? (
             <dl className="mt-2">
-              <Detail label="Status">{isCancelled ? 'PAID (CANCELLED)' : 'PAID'}</Detail>
-              {invoiceNo && <Detail label="Invoice No">{invoiceNo}</Detail>}
-              {paymentId && <Detail label="Payment ID">{paymentId}</Detail>}
-              <Detail label="Amount Paid">{formatCurrency(amountPaid)}</Detail>
-              {paidAt && <Detail label="Paid At">{formatTimestamp(paidAt)}</Detail>}
+              <Detail label={t('Status')}>{t(isCancelled ? 'PAID (CANCELLED)' : 'PAID')}</Detail>
+              {invoiceNo && <Detail label={t('Invoice No')}>{invoiceNo}</Detail>}
+              {paymentId && <Detail label={t('Payment ID')}>{paymentId}</Detail>}
+              <Detail label={t('Amount Paid')}>{formatCurrency(amountPaid, locale)}</Detail>
+              {paidAt && <Detail label={t('Paid At')}>{formatTimestamp(paidAt, locale)}</Detail>}
               {cancellationFreeTokenCredited && (
-                <Detail label="Wallet Credit">1 Free Token Credited</Detail>
+                <Detail label={t('Wallet Credit')}>{t('1 Free Token Credited')}</Detail>
               )}
             </dl>
           ) : isSharedView ? (
             <p className="mt-2 text-sm font-semibold text-black">
-              Payment details are available to the booking account.
+              {t('Payment details are available to the booking account.')}
             </p>
           ) : (
             <dl className="mt-2">
-              <Detail label="Status">{isCancelled ? 'CANCELLED' : 'FREE TOKEN'}</Detail>
-              <Detail label="Amount Paid">₹0</Detail>
+              <Detail label={t('Status')}>{t(isCancelled ? 'CANCELLED' : 'FREE TOKEN')}</Detail>
+              <Detail label={t('Amount Paid')}>₹0</Detail>
             </dl>
           )}
         </section>
 
         <footer className="mt-8 border-t border-slate-400 pt-4 text-xs leading-5 text-slate-800">
           <p>
-            Note: No cash refunds. Cancelling a paid token credits 1 free token to your wallet.
-            Cancelling a free token does not restore quota.
+            {t('Note: No cash refunds. Cancelling a paid token credits 1 free token to your wallet. Cancelling a free token does not restore quota.')}
           </p>
           <p className="mt-2 font-medium">
-            Printed: <time dateTime={printedAt || undefined}>
-              {printedAt ? formatTimestamp(printedAt) : '—'}
+            {t('Printed:')} <time dateTime={printedAt || undefined}>
+              {printedAt ? formatTimestamp(printedAt, locale) : '—'}
             </time>
           </p>
         </footer>

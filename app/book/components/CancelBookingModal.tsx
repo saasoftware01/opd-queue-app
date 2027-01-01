@@ -1,6 +1,7 @@
 'use client';
 
 import { CheckCircle2, XCircle } from 'lucide-react';
+import { usePatientLocale } from '@/lib/i18n/patient-i18n';
 
 interface CancelBookingModalProps {
   open: boolean;
@@ -21,6 +22,7 @@ export default function CancelBookingModal({
   onClose,
   onConfirm,
 }: CancelBookingModalProps) {
+  const { t } = usePatientLocale();
   if (!open) return null;
 
   return (
@@ -39,22 +41,25 @@ export default function CancelBookingModal({
           </div>
           <div className="mt-4">
             <h3 id="cancel-booking-confirmation-title" className="text-base font-bold text-slate-900">
-              {succeeded ? 'Token cancelled' : 'Cancel this booking?'}
+              {t(succeeded ? 'Token cancelled' : 'Cancel this booking?')}
             </h3>
             <p className="mt-2 text-xs leading-5 text-slate-500">
               {succeeded
-                ? 'Your consultation token has been cancelled successfully.'
-                : `Are you sure? Cancelled bookings still count toward ${
-                  maxBookingsPerDay === null
-                    ? 'the daily online booking limit'
-                    : `your limit of ${maxBookingsPerDay} online bookings per day`
-                } (and convenience fees are non-refundable).`}
+                ? t('Your consultation token has been cancelled successfully.')
+                : t(
+                  'Are you sure? Cancelled bookings still count toward {limit} (and convenience fees are non-refundable).',
+                  {
+                    limit: maxBookingsPerDay === null
+                      ? t('the daily online booking limit')
+                      : t('your limit of {count} online bookings per day', { count: maxBookingsPerDay }),
+                  }
+                )}
             </p>
           </div>
         </div>
         {errorMessage && (
           <p role="alert" className="mt-4 rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
-            {errorMessage}
+            {t(errorMessage)}
           </p>
         )}
         <div className="mt-6 flex justify-center gap-3">
@@ -64,7 +69,7 @@ export default function CancelBookingModal({
               onClick={onClose}
               className="cursor-pointer rounded-xl bg-blue-600 px-5 py-2.5 text-xs font-bold text-white shadow-md hover:bg-blue-700"
             >
-              Done
+              {t('Done')}
             </button>
           ) : (
             <>
@@ -74,7 +79,7 @@ export default function CancelBookingModal({
                 disabled={loading}
                 className="cursor-pointer rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                Keep Booking
+                {t('Keep Booking')}
               </button>
               <button
                 type="button"
@@ -82,7 +87,7 @@ export default function CancelBookingModal({
                 disabled={loading}
                 className="cursor-pointer rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {loading ? 'Cancelling...' : 'Yes, Cancel Booking'}
+                {t(loading ? 'Cancelling...' : 'Yes, Cancel Booking')}
               </button>
             </>
           )}
