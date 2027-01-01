@@ -2577,15 +2577,12 @@ function DoctorBookingDirectoryContent() {
   }, [authReady, currentUserId, enableCallAlerts]);
 
   useEffect(() => {
-    let isCurrent = true;
     const activeTicket = callAlertTicketId
       && ['waiting', 'in-consultation'].includes(callAlertTicketStatus || '')
       && confirmedTicket?.patient_user_id === currentUser?.id;
 
     if (!activeTicket || !currentUser || !callAlertsEnabled) {
-      return () => {
-        isCurrent = false;
-      };
+      return;
     }
 
     const attachCallAlertsToActiveTicket = async () => {
@@ -2593,10 +2590,7 @@ function DoctorBookingDirectoryContent() {
         if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
         const registration = await navigator.serviceWorker.getRegistration();
         const subscription = await registration?.pushManager.getSubscription();
-        if (!subscription) {
-          if (isCurrent) setCallAlertPreference({ userId: currentUser.id, enabled: false });
-          return;
-        }
+        if (!subscription) return;
 
         const { data: { session }, error: sessionError } = await patientSupabase.auth.getSession();
         if (sessionError) throw sessionError;
@@ -2621,9 +2615,6 @@ function DoctorBookingDirectoryContent() {
     };
 
     void attachCallAlertsToActiveTicket();
-    return () => {
-      isCurrent = false;
-    };
   }, [callAlertTicketId, callAlertTicketStatus, callAlertsEnabled, confirmedTicket?.patient_user_id, currentUser]);
 
   useEffect(() => {
