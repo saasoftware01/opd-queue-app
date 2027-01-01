@@ -1,4 +1,5 @@
 import { getClinicDateString, getClinicDayRange } from '@/lib/clinic-day';
+import { getAdminAnalytics, AdminAnalyticsValidationError } from '@/lib/server/admin-analytics';
 import { authenticateAdminRequest, isAdminAuthFailure } from '@/lib/server/admin-auth';
 import { normalizeIndianMobile } from '@/lib/server/whatsapp-otp';
 
@@ -16,6 +17,28 @@ export async function GET(request: Request) {
   const view = url.searchParams.get('view') || 'overview';
 
   try {
+    if (view === 'analytics') {
+      try {
+        const format = url.searchParams.get('format') === 'csv' ? 'csv' : 'json';
+        const result = await getAdminAnalytics(auth.admin, url.searchParams, format);
+        if (format === 'csv') {
+          return new Response(result.csv || '', {
+            headers: {
+              'Content-Type': 'text/csv; charset=utf-8',
+              'Content-Disposition': 'attachment; filename="mediqueue-booking-payment-analytics.csv"',
+              'Cache-Control': 'no-store',
+            },
+          });
+        }
+        return Response.json(result.data, { headers: { 'Cache-Control': 'no-store' } });
+      } catch (error) {
+        if (error instanceof AdminAnalyticsValidationError) {
+          return Response.json({ error: error.message }, { status: 400 });
+        }
+        throw error;
+      }
+    }
+
     if (view === 'overview') {
       const { start, end } = getClinicDayRange();
       const clinicDate = getClinicDateString();

@@ -8,12 +8,14 @@ import {
   Activity,
   AlertCircle,
   ArrowUpRight,
+  BarChart3,
   Building2,
   CheckCircle2,
   ChevronDown,
   ClipboardList,
   Clock3,
   Copy,
+  Download,
   Trash2,
   IndianRupee,
   KeyRound,
@@ -41,7 +43,7 @@ import {
   MIN_SELF_SERVICE_BOOKINGS_PER_DAY,
 } from '@/lib/opd-booking-limits';
 
-type AdminView = 'overview' | 'clinics' | 'patients' | 'audit' | 'live-ops';
+type AdminView = 'overview' | 'analytics' | 'clinics' | 'patients' | 'audit' | 'live-ops';
 type DirectoryEntity = 'clinic' | 'doctor';
 type AccountEntity = 'clinic' | 'patient';
 
@@ -112,6 +114,7 @@ interface AdminOverview {
 
 const navigation: { id: AdminView; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'analytics', label: 'Payments & Bookings', icon: BarChart3 },
   { id: 'clinics', label: 'Clinics & fees', icon: Building2 },
   { id: 'patients', label: 'Patients', icon: Users },
   { id: 'live-ops', label: 'Support / Live Ops', icon: Activity },
@@ -176,6 +179,12 @@ export default function AdminPage() {
   }, [showAdminProfileMenu]);
 
   async function loadView(view: AdminView, accessToken: string) {
+    if (view === 'analytics') {
+      setErrorMessage('');
+      setActiveView(view);
+      return;
+    }
+
     setLoadingView(true);
     setErrorMessage('');
     setSuccessMessage('');
@@ -204,7 +213,7 @@ export default function AdminPage() {
         setClinics(result.clinics || []);
       } else if (view === 'patients') {
         setPatients(result.patients || []);
-      } else {
+      } else if (view === 'audit') {
         setAudit(result.audit || []);
       }
       setActiveView(view);
@@ -571,16 +580,21 @@ export default function AdminPage() {
                     setActiveView(id);
                     return;
                   }
+                  if (id === 'analytics') {
+                    setErrorMessage('');
+                    setActiveView(id);
+                    return;
+                  }
                   void loadView(id, session.access_token);
                 }}
-                className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-left text-xs font-semibold transition sm:text-sm lg:gap-3 lg:px-4 lg:py-3 ${
+                className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-left text-xs font-semibold transition sm:text-sm lg:w-full lg:min-w-0 lg:gap-3 lg:px-4 lg:py-3 ${
                   activeView === id
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'bg-white text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                <Icon className="h-4 w-4" />
-                {label}
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="min-w-0 truncate">{label}</span>
               </button>
             ))}
             <p className="hidden px-4 pt-4 text-xs leading-5 text-slate-400 lg:block">
@@ -660,6 +674,10 @@ export default function AdminPage() {
 
           {activeView === 'live-ops' && (
             <LiveOpsPanel accessToken={session.access_token} />
+          )}
+
+          {activeView === 'analytics' && (
+            <PaymentBookingAnalytics accessToken={session.access_token} />
           )}
 
           {activeView === 'clinics' && (
@@ -896,6 +914,643 @@ export default function AdminPage() {
         loading={logoutLoading}
       />
     </main>
+  );
+}
+
+interface AnalyticsClinicBreakdown {
+  clinicId: string;
+  clinicName: string;
+  onlinePaidBookings: number;
+  onlineFreeBookings: number;
+  addWalkInBookings: number;
+  quickTokenBookings: number;
+  offlineTotal: number;
+  totalTokens: number;
+  collectedAmount: number;
+  refundedAmount: number;
+  walletCreditAdjustments: number;
+}
+
+interface AnalyticsLedgerEntry {
+  id: string;
+  patientName: string;
+  phone: string;
+  clinic: string;
+  bookingType: 'online' | 'online_paid' | 'online_free' | 'walk_in' | 'quick_token';
+  amountPaid: number;
+  paymentMethod: string;
+  paymentStatus: 'paid' | 'credited' | 'refunded' | 'pending' | 'free';
+  reference: string;
+  timestamp: string;
+  category: 'Booking fee' | 'Free online token';
+  sourceMethodMismatch: boolean;
+  ticketId: string | null;
+  invoiceNo: string | null;
+  bookingPaymentId: string | null;
+  razorpayOrderId: string | null;
+  razorpayPaymentId: string | null;
+}
+
+interface AnalyticsResponse {
+  clinics: { id: string; name: string }[];
+  breakdown: AnalyticsClinicBreakdown[];
+  ledger: AnalyticsLedgerEntry[];
+  ledgerTotal: number;
+  onlineNonRazorpayRows: number;
+  selectedSummary: {
+    collectedAmount: number;
+    onlinePaidPatients: number;
+    onlinePaidBookings: number;
+    onlineFreeBookings: number;
+    onlineBookings: number;
+    addWalkInBookings: number;
+    quickTokenBookings: number;
+    offlineBookings: number;
+    refundedAmount: number;
+    walletCreditAdjustments: number;
+    totalTokens: number;
+  };
+}
+
+type AnalyticsTab = 'summary' | 'clinic' | 'ledger';
+
+function currentIstDate() {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const part = (type: 'year' | 'month' | 'day') => parts.find((value) => value.type === type)?.value || '';
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+function formatRupees(value: number) {
+  return `₹${value.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function formatFullTimestamp(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? 'Unknown date'
+    : date.toLocaleString('en-IN', {
+      dateStyle: 'medium',
+      timeStyle: 'medium',
+      timeZone: 'Asia/Kolkata',
+    });
+}
+
+function analyticsBookingTypeLabel(type: AnalyticsLedgerEntry['bookingType']) {
+    if (type === 'online_paid') return 'Online (Paid)';
+    if (type === 'online_free') return 'Online (Free)';
+    if (type === 'walk_in') return 'Add Walk-in';
+    if (type === 'quick_token') return 'Quick Token';
+    return 'Online';
+}
+
+function analyticsPaymentStatusLabel(status: AnalyticsLedgerEntry['paymentStatus']) {
+    if (status === 'credited') return 'Wallet credited';
+    if (status === 'refunded') return 'Refunded';
+    if (status === 'free') return 'Free';
+    if (status === 'pending') return 'Pending';
+    return 'Paid';
+}
+
+function PaymentBookingAnalytics({ accessToken }: { accessToken: string }) {
+  const today = currentIstDate();
+  const [period, setPeriod] = useState<'today' | 'month' | 'year' | 'custom'>('today');
+  const [fromDate, setFromDate] = useState(today);
+  const [toDate, setToDate] = useState(today);
+  const [clinicId, setClinicId] = useState('');
+  const [paymentStatus, setPaymentStatus] = useState('all');
+  const [bookingType, setBookingType] = useState('all');
+  const [search, setSearch] = useState('');
+  const [minAmount, setMinAmount] = useState('');
+  const [maxAmount, setMaxAmount] = useState('');
+  const [activeTab, setActiveTab] = useState<AnalyticsTab>('summary');
+  const [selectedLedgerEntry, setSelectedLedgerEntry] = useState<AnalyticsLedgerEntry | null>(null);
+  const [data, setData] = useState<AnalyticsResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [error, setError] = useState('');
+
+  const requestParams = useMemo(() => {
+    const params = new URLSearchParams({
+      view: 'analytics',
+      period,
+      paymentStatus,
+      bookingType,
+    });
+    if (clinicId) params.set('clinicId', clinicId);
+    if (period === 'custom') {
+      params.set('from', fromDate);
+      params.set('to', toDate);
+    }
+    if (search.trim()) params.set('search', search.trim());
+    if (minAmount.trim()) params.set('minAmount', minAmount.trim());
+    if (maxAmount.trim()) params.set('maxAmount', maxAmount.trim());
+    return params;
+  }, [period, paymentStatus, bookingType, clinicId, fromDate, toDate, search, minAmount, maxAmount]);
+  const selectedPeriodLabel = period === 'custom'
+    ? `Custom · ${fromDate} to ${toDate} (IST)`
+    : `${period === 'today' ? 'Today' : period === 'month' ? 'This Month' : 'This Year'} (IST)`;
+  const inputClassName = 'rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100';
+  const selectClassName = 'h-9 min-w-32 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100';
+  const summary = data?.selectedSummary;
+  const kpiCards = [
+    {
+      label: 'Collected',
+      value: summary ? formatRupees(summary.collectedAmount) : '—',
+      detail: 'Captured online token payments',
+      icon: IndianRupee,
+      iconClass: 'bg-blue-50 text-blue-600',
+    },
+    {
+      label: 'Online Paid',
+      value: summary?.onlinePaidPatients.toLocaleString('en-IN') ?? '—',
+      detail: 'Unique captured patients',
+      icon: Users,
+      iconClass: 'bg-emerald-50 text-emerald-600',
+    },
+    {
+      label: 'Offline Bookings',
+      value: summary?.offlineBookings.toLocaleString('en-IN') ?? '—',
+      detail: 'Walk-in + quick tokens',
+      icon: Building2,
+      iconClass: 'bg-amber-50 text-amber-600',
+    },
+    {
+      label: 'Total Tokens',
+      value: summary?.totalTokens.toLocaleString('en-IN') ?? '—',
+      detail: 'All booking channels',
+      icon: Ticket,
+      iconClass: 'bg-violet-50 text-violet-600',
+    },
+  ];
+  const analyticsTabs: { id: AnalyticsTab; label: string }[] = [
+    { id: 'summary', label: 'Summary' },
+    { id: 'clinic', label: 'By Clinic' },
+    { id: 'ledger', label: 'Ledger' },
+  ];
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadAnalytics() {
+      setLoading(true);
+      setError('');
+      try {
+        const response = await fetch(`/api/admin?${requestParams.toString()}`, {
+          headers: { authorization: `Bearer ${accessToken}` },
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Unable to load payment and booking analytics.');
+        setData(result as AnalyticsResponse);
+      } catch (loadError) {
+        if (!controller.signal.aborted) {
+          setError(loadError instanceof Error ? loadError.message : 'Unable to load payment and booking analytics.');
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }
+    void loadAnalytics();
+    return () => controller.abort();
+  }, [accessToken, requestParams]);
+
+  async function exportBreakdown() {
+    setExporting(true);
+    setError('');
+    try {
+      const params = new URLSearchParams(requestParams);
+      params.set('format', 'csv');
+      const response = await fetch(`/api/admin?${params.toString()}`, {
+        headers: { authorization: `Bearer ${accessToken}` },
+        cache: 'no-store',
+      });
+      if (!response.ok) {
+        const result = await response.json();
+        throw new Error(result.error || 'Unable to export the clinic breakdown.');
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'mediqueue-booking-payment-analytics.csv';
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (exportError) {
+      setError(exportError instanceof Error ? exportError.message : 'Unable to export the clinic breakdown.');
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <header>
+        <p className="text-sm font-semibold text-blue-700">Revenue & booking insights</p>
+        <h2 className="mt-1 text-2xl font-bold tracking-tight">Payment & Booking Analytics</h2>
+      </header>
+
+      {error && <ErrorBanner message={error} />}
+
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div role="group" aria-label="Reporting period" className="flex h-9 shrink-0 flex-nowrap items-center rounded-lg bg-slate-100 p-1">
+              {([
+                ['today', 'Today'],
+                ['month', 'This Month'],
+                ['year', 'This Year'],
+                ['custom', 'Custom'],
+              ] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={period === value}
+                  onClick={() => setPeriod(value)}
+                  className={`h-7 shrink-0 whitespace-nowrap rounded-md px-2.5 text-xs font-semibold transition sm:px-3 ${
+                    period === value
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <label>
+              <span className="sr-only">Clinic</span>
+              <select value={clinicId} onChange={(event) => setClinicId(event.target.value)} className={selectClassName}>
+                <option value="">All clinics</option>
+                {(data?.clinics || []).map((clinic) => <option key={clinic.id} value={clinic.id}>{clinic.name}</option>)}
+              </select>
+            </label>
+            <label>
+              <span className="sr-only">Status</span>
+              <select value={paymentStatus} onChange={(event) => setPaymentStatus(event.target.value)} className={selectClassName}>
+                <option value="all">All statuses</option>
+                <option value="paid">Captured / paid</option>
+                <option value="credited">Wallet credited</option>
+                <option value="refunded">Refunded</option>
+                <option value="pending">Pending</option>
+              </select>
+            </label>
+            <label>
+              <span className="sr-only">Booking mode</span>
+              <select value={bookingType} onChange={(event) => setBookingType(event.target.value)} className={selectClassName}>
+                <option value="all">All booking modes</option>
+                <option value="online_paid">Online (Paid)</option>
+                <option value="online_free">Online (Free)</option>
+                <option value="online">Online (All)</option>
+                <option value="walk_in">Add Walk-in</option>
+                <option value="quick_token">Quick Token</option>
+              </select>
+            </label>
+          </div>
+          <button
+            type="button"
+            onClick={() => void exportBreakdown()}
+            disabled={!data || exporting || loading}
+            className="inline-flex h-9 shrink-0 items-center gap-2 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {exporting ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+            Export CSV
+          </button>
+        </div>
+        {period === 'custom' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-slate-500">Custom dates (IST)</span>
+            <label>
+              <span className="sr-only">From date</span>
+              <input type="date" value={fromDate} max={today} onChange={(event) => setFromDate(event.target.value)} className={inputClassName} />
+            </label>
+            <span className="text-xs text-slate-400">to</span>
+            <label>
+              <span className="sr-only">To date</span>
+              <input type="date" value={toDate} max={today} onChange={(event) => setToDate(event.target.value)} className={inputClassName} />
+            </label>
+          </div>
+        )}
+      </div>
+
+      <section aria-label={`${selectedPeriodLabel} key metrics`} className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        {kpiCards.map(({ label, value, detail, icon: Icon, iconClass }) => (
+          <article key={label} className="flex min-w-0 flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-slate-500 sm:text-sm">{label}</p>
+              <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${iconClass}`}>
+                <Icon className="h-4 w-4" />
+              </span>
+            </div>
+            <p className="mt-4 whitespace-nowrap text-xl font-bold tracking-tight tabular-nums text-slate-900 sm:text-2xl">{value}</p>
+            <p className="mt-1 text-[11px] text-slate-400">{detail}</p>
+          </article>
+        ))}
+      </section>
+
+      <nav aria-label="Analytics views" role="tablist" className="flex w-fit max-w-full gap-1 overflow-x-auto border-b border-slate-200">
+        {analyticsTabs.map(({ id, label }) => (
+          <button
+            key={id}
+            id={`analytics-tab-${id}`}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === id}
+            aria-controls={`analytics-panel-${id}`}
+            onClick={() => setActiveTab(id)}
+            className={`whitespace-nowrap border-b-2 px-4 py-3 text-sm font-semibold transition ${
+              activeTab === id
+                ? 'border-blue-600 text-blue-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {loading && (
+        <p className="flex items-center gap-2 text-xs text-slate-500" role="status">
+          <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> Updating {selectedPeriodLabel} analytics…
+        </p>
+      )}
+
+      {activeTab === 'summary' && (
+        <div id="analytics-panel-summary" role="tabpanel" aria-labelledby="analytics-tab-summary" className="grid gap-4 xl:grid-cols-[minmax(0,1.5fr)_minmax(280px,1fr)]">
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-slate-900">Booking mix</h3>
+                <p className="mt-1 text-xs text-slate-500">Bookings by channel for {selectedPeriodLabel}</p>
+              </div>
+              <BarChart3 className="h-5 w-5 text-slate-400" />
+            </div>
+            <div className="grid grid-cols-2 gap-3 xl:grid-cols-5">
+              {[
+                { label: 'Online Paid', value: summary?.onlinePaidBookings },
+                { label: 'Online Free', value: summary?.onlineFreeBookings },
+                { label: 'Add Walk-in', value: summary?.addWalkInBookings },
+                { label: 'Quick Token', value: summary?.quickTokenBookings },
+                { label: 'Offline total', value: summary?.offlineBookings },
+              ].map(({ label, value }) => (
+                <article key={label} className="rounded-xl bg-slate-50 p-4">
+                  <p className="text-xs font-medium text-slate-500">{label}</p>
+                  <p className="mt-3 text-2xl font-bold tabular-nums text-slate-900">{value?.toLocaleString('en-IN') ?? '—'}</p>
+                </article>
+              ))}
+            </div>
+          </section>
+
+          <section className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5 shadow-sm">
+            <div className="flex items-start gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-amber-600">
+                <AlertCircle className="h-4 w-4" />
+              </span>
+              <div>
+                <h3 className="font-bold text-slate-900">Refunds & wallet adjustments</h3>
+                <p className="mt-1 text-xs leading-5 text-slate-600">
+                  Wallet-credit adjustments are tracked separately, not added to online-free bookings or collected cash.
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 grid grid-cols-2 gap-3">
+              <div className="rounded-xl bg-white/80 p-3">
+                <p className="text-xs font-medium text-slate-500">Refunded amount</p>
+                <p className="mt-1 text-lg font-bold tabular-nums text-slate-900">{formatRupees(summary?.refundedAmount || 0)}</p>
+              </div>
+              <div className="rounded-xl bg-white/80 p-3">
+                <p className="text-xs font-medium text-slate-500">Wallet credits</p>
+                <p className="mt-1 text-lg font-bold tabular-nums text-slate-900">{summary?.walletCreditAdjustments.toLocaleString('en-IN') ?? '—'}</p>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {activeTab === 'clinic' && (
+        <section id="analytics-panel-clinic" role="tabpanel" aria-labelledby="analytics-tab-clinic" className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div className="border-b border-slate-100 px-5 py-4">
+            <h3 className="font-bold text-slate-900">Clinic performance</h3>
+            <p className="mt-1 text-xs text-slate-500">Filtered to {selectedPeriodLabel}; collected shows captured online token payments only.</p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="min-w-[940px] w-full text-left text-xs">
+              <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th scope="col" className="sticky left-0 z-20 min-w-40 whitespace-nowrap border-r border-slate-100 bg-slate-50 px-3 py-3">Clinic</th>
+                  <th scope="col" className="whitespace-nowrap px-3 py-3 text-right">Online Paid</th>
+                  <th scope="col" className="whitespace-nowrap px-3 py-3 text-right">Online Free</th>
+                  <th scope="col" className="whitespace-nowrap px-3 py-3 text-right">Walk-in</th>
+                  <th scope="col" className="whitespace-nowrap px-3 py-3 text-right">Quick</th>
+                  <th scope="col" className="whitespace-nowrap px-3 py-3 text-right">Offline</th>
+                  <th scope="col" className="whitespace-nowrap px-3 py-3 text-right">Total</th>
+                  <th scope="col" className="whitespace-nowrap px-3 py-3 text-right">Collected</th>
+                  <th scope="col" className="whitespace-nowrap px-3 py-3 text-right">Refunded</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {data?.breakdown.map((clinic) => (
+                  <tr key={clinic.clinicId} className="text-slate-700">
+                    <th scope="row" className="sticky left-0 z-10 whitespace-nowrap border-r border-slate-100 bg-white px-3 py-3 font-semibold text-slate-900">{clinic.clinicName}</th>
+                    <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">{clinic.onlinePaidBookings.toLocaleString('en-IN')}</td>
+                    <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">{clinic.onlineFreeBookings.toLocaleString('en-IN')}</td>
+                    <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">{clinic.addWalkInBookings.toLocaleString('en-IN')}</td>
+                    <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">{clinic.quickTokenBookings.toLocaleString('en-IN')}</td>
+                    <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">{clinic.offlineTotal.toLocaleString('en-IN')}</td>
+                    <td className="whitespace-nowrap px-3 py-3 text-right font-semibold tabular-nums">{clinic.totalTokens.toLocaleString('en-IN')}</td>
+                    <td className="whitespace-nowrap px-3 py-3 text-right font-semibold tabular-nums">{formatRupees(clinic.collectedAmount)}</td>
+                    <td className="whitespace-nowrap px-3 py-3 text-right tabular-nums">{formatRupees(clinic.refundedAmount)}</td>
+                  </tr>
+                ))}
+                {data && data.breakdown.length === 0 && (
+                  <tr><td colSpan={9} className="px-4 py-8 text-center text-sm text-slate-500">No clinics match these filters.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'ledger' && (
+        <section id="analytics-panel-ledger" role="tabpanel" aria-labelledby="analytics-tab-ledger" className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div className="border-b border-slate-100 p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-slate-900">Patient payment ledger</h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  {selectedPeriodLabel} · Latest 200 matching records · Masked phone numbers
+                </p>
+              </div>
+              {data && data.ledgerTotal > data.ledger.length && (
+                <span className="text-xs text-slate-500">
+                  {data.ledger.length.toLocaleString('en-IN')} of {data.ledgerTotal.toLocaleString('en-IN')}
+                </span>
+              )}
+            </div>
+            {data && data.onlineNonRazorpayRows > 0 && (
+              <p role="status" className="mt-4 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                {data.onlineNonRazorpayRows.toLocaleString('en-IN')} online-channel ledger row(s) use a non-Razorpay method. Rows are flagged below for review.
+              </p>
+            )}
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <label className="relative block text-xs font-semibold text-slate-600 sm:col-span-2">
+                Search
+                <Search className="pointer-events-none absolute left-3 top-8 h-4 w-4 text-slate-400" />
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="Patient, phone, clinic, ticket or invoice"
+                  className={`${inputClassName} mt-1 w-full pl-9`}
+                />
+              </label>
+              <label className="block text-xs font-semibold text-slate-600">
+                Minimum amount (₹)
+                <input type="number" min="0" step="0.01" value={minAmount} onChange={(event) => setMinAmount(event.target.value)} className={`${inputClassName} mt-1 w-full`} />
+              </label>
+              <label className="block text-xs font-semibold text-slate-600">
+                Maximum amount (₹)
+                <input type="number" min="0" step="0.01" value={maxAmount} onChange={(event) => setMaxAmount(event.target.value)} className={`${inputClassName} mt-1 w-full`} />
+              </label>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="min-w-[1150px] w-full text-left text-xs">
+              <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th scope="col" className="whitespace-nowrap px-4 py-3">Patient</th>
+                  <th scope="col" className="whitespace-nowrap px-4 py-3">Clinic</th>
+                  <th scope="col" className="whitespace-nowrap px-4 py-3">Booking type</th>
+                  <th scope="col" className="whitespace-nowrap px-4 py-3 text-right">Amount paid</th>
+                  <th scope="col" className="whitespace-nowrap px-4 py-3">Method / status</th>
+                  <th scope="col" className="whitespace-nowrap px-4 py-3">Invoice / ticket</th>
+                  <th scope="col" className="whitespace-nowrap px-4 py-3">Type</th>
+                  <th scope="col" className="whitespace-nowrap px-4 py-3">Timestamp (IST)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {data?.ledger.map((entry) => (
+                  <tr
+                    key={entry.id}
+                    tabIndex={0}
+                    aria-label={`View details for ${entry.patientName}, ${entry.reference}`}
+                    onClick={() => setSelectedLedgerEntry(entry)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        setSelectedLedgerEntry(entry);
+                      }
+                    }}
+                    className="cursor-pointer text-slate-700 outline-none transition hover:bg-blue-50/60 focus-visible:bg-blue-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+                  >
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <p className="font-semibold text-slate-900">{entry.patientName}</p>
+                      <p className="mt-0.5 text-slate-500">{entry.phone}</p>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3">{entry.clinic}</td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <span className={`inline-flex rounded-full px-2 py-1 font-semibold ${
+                        entry.bookingType === 'online_paid' ? 'bg-emerald-50 text-emerald-700'
+                          : entry.bookingType === 'online_free' ? 'bg-sky-50 text-sky-700'
+                            : 'bg-slate-100 text-slate-700'
+                      }`}>
+                        {analyticsBookingTypeLabel(entry.bookingType)}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums">{formatRupees(entry.amountPaid)}</td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <span>{entry.paymentMethod}</span>
+                      <span className={`ml-1 inline-flex rounded-full px-2 py-0.5 font-semibold ${
+                        entry.paymentStatus === 'paid' ? 'bg-emerald-50 text-emerald-700'
+                          : entry.paymentStatus === 'credited' ? 'bg-amber-50 text-amber-700'
+                            : entry.paymentStatus === 'refunded' ? 'bg-rose-50 text-rose-700'
+                              : entry.paymentStatus === 'free' ? 'bg-sky-50 text-sky-700'
+                                : 'bg-slate-100 text-slate-600'
+                      }`}>
+                        {analyticsPaymentStatusLabel(entry.paymentStatus)}
+                      </span>
+                      {entry.sourceMethodMismatch && (
+                        <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">Review</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 font-mono">{entry.reference}</td>
+                    <td className="whitespace-nowrap px-4 py-3">{entry.category}</td>
+                    <td className="whitespace-nowrap px-4 py-3">{formatFullTimestamp(entry.timestamp)}</td>
+                  </tr>
+                ))}
+                {data && data.ledger.length === 0 && (
+                  <tr><td colSpan={8} className="px-4 py-8 text-center text-sm text-slate-500">No payment or free-token records match these filters.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          {!data && <p className="px-5 py-5 text-sm text-slate-500" role="status">{loading ? 'Loading payment records…' : 'Payment ledger is unavailable.'}</p>}
+        </section>
+      )}
+
+      {selectedLedgerEntry && (
+        <div className="fixed inset-0 z-50">
+          <button
+            type="button"
+            aria-label="Close payment details"
+            onClick={() => setSelectedLedgerEntry(null)}
+            className="absolute inset-0 bg-slate-950/40"
+          />
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ledger-details-title"
+            className="absolute inset-y-0 right-0 w-full max-w-lg overflow-y-auto bg-white p-6 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">{selectedLedgerEntry.category}</p>
+                <h3 id="ledger-details-title" className="mt-1 text-xl font-bold text-slate-900">{selectedLedgerEntry.patientName}</h3>
+                <p className="mt-1 text-sm text-slate-500">{selectedLedgerEntry.reference}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedLedgerEntry(null)}
+                aria-label="Close payment details"
+                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <XCircle className="h-5 w-5" />
+              </button>
+            </div>
+            {selectedLedgerEntry.sourceMethodMismatch && (
+              <p className="mt-5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                This online-channel record uses a non-Razorpay payment method. Review its source classification.
+              </p>
+            )}
+            <dl className="mt-6 divide-y divide-slate-100 rounded-xl border border-slate-200 px-4">
+              {[
+                ['Phone', selectedLedgerEntry.phone],
+                ['Clinic', selectedLedgerEntry.clinic],
+                ['Booking type', analyticsBookingTypeLabel(selectedLedgerEntry.bookingType)],
+                ['Amount paid', formatRupees(selectedLedgerEntry.amountPaid)],
+                ['Payment method', selectedLedgerEntry.paymentMethod],
+                ['Payment status', analyticsPaymentStatusLabel(selectedLedgerEntry.paymentStatus)],
+                ['Timestamp (IST)', formatFullTimestamp(selectedLedgerEntry.timestamp)],
+                ['Ticket ID', selectedLedgerEntry.ticketId],
+                ['Invoice number', selectedLedgerEntry.invoiceNo],
+                ['Booking payment ID', selectedLedgerEntry.bookingPaymentId],
+                ['Razorpay order ID', selectedLedgerEntry.razorpayOrderId],
+                ['Razorpay payment ID', selectedLedgerEntry.razorpayPaymentId],
+              ].filter((row): row is [string, string] => Boolean(row[1])).map(([label, value]) => (
+                <div key={label} className="flex flex-col gap-1 py-3 sm:flex-row sm:justify-between sm:gap-4">
+                  <dt className="text-xs font-medium text-slate-500">{label}</dt>
+                  <dd className="break-all text-sm font-medium text-slate-900 sm:text-right">{value}</dd>
+                </div>
+              ))}
+            </dl>
+          </aside>
+        </div>
+      )}
+    </div>
   );
 }
 
