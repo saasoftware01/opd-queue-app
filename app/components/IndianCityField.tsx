@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { loadIndianCities } from '@/lib/indian-cities';
+import { usePatientLocale } from '@/lib/i18n/patient-i18n';
 
 interface IndianCityFieldProps {
   id: string;
@@ -27,6 +28,7 @@ export default function IndianCityField({
   showNoMatches = true,
   clearable = false,
 }: IndianCityFieldProps) {
+  const { t } = usePatientLocale();
   const [activeIndex, setActiveIndex] = useState(-1);
   const [isFocused, setIsFocused] = useState(false);
   const [selectedCity, setSelectedCity] = useState<string | null>(null);
@@ -113,14 +115,14 @@ export default function IndianCityField({
             setActiveIndex(-1);
           }
         }}
-        placeholder={placeholder}
+        placeholder={t(placeholder)}
         className={className}
       />
       {clearable && value && (
         <button
           type="button"
-          aria-label="Clear city search"
-          title="Clear city search"
+          aria-label={t('Clear city search')}
+          title={t('Clear city search')}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             onChange('');
@@ -144,17 +146,17 @@ export default function IndianCityField({
           className="absolute inset-x-0 top-full z-50 mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl"
         >
           {isLoadingCities ? (
-            <li role="status" className="px-3 py-2 text-sm text-slate-500">Loading Indian cities...</li>
+            <li role="status" className="px-3 py-2 text-sm text-slate-500">{t('Loading Indian cities...')}</li>
           ) : cityLoadError ? (
             <li role="alert" className="flex items-center justify-between gap-3 px-3 py-2 text-sm text-rose-700">
-              <span>Unable to load city suggestions.</span>
+              <span>{t('Unable to load city suggestions.')}</span>
               <button
                 type="button"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={requestCities}
                 className="font-semibold text-blue-700 hover:underline"
               >
-                Try again
+                {t('Try again')}
               </button>
             </li>
           ) : suggestions.length > 0 ? suggestions.map((city, index) => (
@@ -176,7 +178,7 @@ export default function IndianCityField({
               </button>
             </li>
           )) : showNoMatches ? (
-            <li className="px-3 py-2 text-sm text-slate-500">No matching Indian city or town found.</li>
+            <li className="px-3 py-2 text-sm text-slate-500">{t('No matching Indian city or town found.')}</li>
           ) : null}
         </ul>
       )}

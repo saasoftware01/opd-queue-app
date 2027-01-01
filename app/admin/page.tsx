@@ -31,6 +31,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase/client';
+import LiveOpsPanel from '@/app/admin/LiveOpsPanel';
 import { establishAppSession } from '@/lib/auth-session-client';
 import PasswordInput from '@/app/components/PasswordInput';
 import SuccessToast from '@/app/components/SuccessToast';
@@ -40,7 +41,7 @@ import {
   MIN_SELF_SERVICE_BOOKINGS_PER_DAY,
 } from '@/lib/opd-booking-limits';
 
-type AdminView = 'overview' | 'clinics' | 'patients' | 'audit';
+type AdminView = 'overview' | 'clinics' | 'patients' | 'audit' | 'live-ops';
 type DirectoryEntity = 'clinic' | 'doctor';
 type AccountEntity = 'clinic' | 'patient';
 
@@ -113,6 +114,7 @@ const navigation: { id: AdminView; label: string; icon: typeof LayoutDashboard }
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'clinics', label: 'Clinics & fees', icon: Building2 },
   { id: 'patients', label: 'Patients', icon: Users },
+  { id: 'live-ops', label: 'Support / Live Ops', icon: Activity },
   { id: 'audit', label: 'Audit log', icon: ClipboardList },
 ];
 
@@ -563,7 +565,14 @@ export default function AdminPage() {
               <button
                 key={id}
                 type="button"
-                onClick={() => void loadView(id, session.access_token)}
+                onClick={() => {
+                  if (id === 'live-ops') {
+                    setErrorMessage('');
+                    setActiveView(id);
+                    return;
+                  }
+                  void loadView(id, session.access_token);
+                }}
                 className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3 py-2 text-left text-xs font-semibold transition sm:text-sm lg:gap-3 lg:px-4 lg:py-3 ${
                   activeView === id
                     ? 'bg-blue-600 text-white shadow-sm'
@@ -647,6 +656,10 @@ export default function AdminPage() {
                 <AuditRows records={recentActivity.slice(0, 5)} />
               </section>
             </div>
+          )}
+
+          {activeView === 'live-ops' && (
+            <LiveOpsPanel accessToken={session.access_token} />
           )}
 
           {activeView === 'clinics' && (

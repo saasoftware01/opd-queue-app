@@ -15,6 +15,13 @@ import LogoutConfirmModal from '@/app/components/LogoutConfirmModal';
 import CancelBookingModal from '@/app/book/components/CancelBookingModal';
 import DeleteAccountModal from '@/app/book/components/DeleteAccountModal';
 import ConfirmedTokenQueueSummary from '@/app/book/components/ConfirmedTokenQueueSummary';
+import { PatientLanguageToggle, usePatientLocale } from '@/lib/i18n/patient-i18n';
+import {
+  formatPatientRoomLabel,
+  translatePatientSpecialty,
+  translatePatientScheduleText,
+  translatePatientShiftName,
+} from '@/lib/i18n/patient-messages';
 import {
   isRazorpayOrderResponse,
   loadRazorpayCheckout,
@@ -670,12 +677,44 @@ function getWeekdayForClinicDate(dateValue: string): string {
   return WEEKDAY_NAMES[new Date(Date.UTC(year, month - 1, day)).getUTCDay()];
 }
 
-function formatRoomLabel(roomNumber: string | null | undefined): string {
+function formatPatientScheduleText(locale: 'en' | 'hi', schedule: string): string {
+  return translatePatientScheduleText(locale, schedule);
+}
+
+function formatRoomLabel(roomNumber: string | null | undefined, locale: 'en' | 'hi'): string {
   const room = roomNumber?.trim() || '1';
-  return /^room\b/i.test(room) ? room : `Room ${room}`;
+  return formatPatientRoomLabel(locale, room);
+}
+
+function formatPatientTicketStatus(
+  status: string,
+  translate: (message: string) => string
+): string {
+  const normalizedStatus = status.toLowerCase().replace(/[-_]/g, ' ');
+  const message = normalizedStatus === 'in progress' || normalizedStatus === 'in consultation'
+    ? 'In consultation'
+    : normalizedStatus === 'your turn'
+      ? 'Your turn'
+      : normalizedStatus;
+  return translate(message);
+}
+
+function translatePatientClosureReason(
+  reason: string,
+  translate: (message: string) => string
+): string {
+  if (reason === 'Holiday') return translate('Holiday');
+  const weekdayOff = reason.match(/^(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday) off$/);
+  return weekdayOff
+    ? `${translate(weekdayOff[1])} ${translate('off')}`
+    : translate(reason);
 }
 
 function DoctorBookingDirectoryContent() {
+  const { locale, t } = usePatientLocale();
+  const patientLocaleRef = useRef(locale);
+  patientLocaleRef.current = locale;
+  const previousPatientLocaleRef = useRef(locale);
   const router = useRouter();
   const searchParams = useSearchParams();
   const urlClinicId = searchParams?.get('clinic_id') || null;
@@ -880,6 +919,8 @@ function DoctorBookingDirectoryContent() {
   const [trackerLoading, setTrackerLoading] = useState(() => urlTicketSignature !== null);
   const [trackerError, setTrackerError] = useState('');
   const trackerRequestRef = useRef(0);
+  const linkedTrackingRequestRef = useRef(0);
+  const dismissedTrackingCredentialRef = useRef<string | null>(null);
   const [patientRating, setPatientRating] = useState(0);
   const [patientFeedbackComment, setPatientFeedbackComment] = useState('');
   const [ratingSaving, setRatingSaving] = useState(false);
@@ -889,6 +930,13 @@ function DoctorBookingDirectoryContent() {
   const receiptTicketAmount = confirmedTicket?.booking_amount ?? 0;
   const receiptTicketOwnerId = confirmedTicket?.patient_user_id ?? null;
   const receiptCurrentUserId = currentUser?.id ?? null;
+  const isTrackingTicketView = Boolean(
+    confirmedTicket
+    || (
+      urlTrackingCredential
+      && dismissedTrackingCredentialRef.current !== urlTrackingCredential
+    )
+  );
 
   useEffect(() => {
     if (
@@ -1362,7 +1410,7 @@ function DoctorBookingDirectoryContent() {
       return;
     }
 
-    setCallAlertPreference(null);
+    if (isDifferentUser) setCallAlertPreference(null);
     setShowAuthModal(false);
   }, [
     setShowPatientSettingsModal,
@@ -2420,7 +2468,7 @@ function DoctorBookingDirectoryContent() {
           Authorization: `Bearer ${session.access_token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ subscription: activeSubscription.toJSON() }),
+        body: JSON.stringify({ subscription: activeSubscription.toJSON(), locale: patientLocaleRef.current }),
       });
       const result = await response.json() as { attached?: number; error?: string };
       if (!response.ok) throw new Error(result.error || 'Unable to enable background alerts.');
@@ -2577,15 +2625,12 @@ function DoctorBookingDirectoryContent() {
   }, [authReady, currentUserId, enableCallAlerts]);
 
   useEffect(() => {
-    let isCurrent = true;
     const activeTicket = callAlertTicketId
       && ['waiting', 'in-consultation'].includes(callAlertTicketStatus || '')
       && confirmedTicket?.patient_user_id === currentUser?.id;
 
     if (!activeTicket || !currentUser || !callAlertsEnabled) {
-      return () => {
-        isCurrent = false;
-      };
+      return;
     }
 
     const attachCallAlertsToActiveTicket = async () => {
@@ -2593,10 +2638,7 @@ function DoctorBookingDirectoryContent() {
         if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
         const registration = await navigator.serviceWorker.getRegistration();
         const subscription = await registration?.pushManager.getSubscription();
-        if (!subscription) {
-          if (isCurrent) setCallAlertPreference({ userId: currentUser.id, enabled: false });
-          return;
-        }
+        if (!subscription) return;
 
         const { data: { session }, error: sessionError } = await patientSupabase.auth.getSession();
         if (sessionError) throw sessionError;
@@ -2611,6 +2653,7 @@ function DoctorBookingDirectoryContent() {
           body: JSON.stringify({
             ticketId: callAlertTicketId,
             subscription: subscription.toJSON(),
+            locale: patientLocaleRef.current,
           }),
         });
         const result = await response.json() as { error?: string };
@@ -2621,10 +2664,47 @@ function DoctorBookingDirectoryContent() {
     };
 
     void attachCallAlertsToActiveTicket();
+  }, [callAlertTicketId, callAlertTicketStatus, callAlertsEnabled, confirmedTicket?.patient_user_id, currentUser]);
+
+  useEffect(() => {
+    if (previousPatientLocaleRef.current === locale) return;
+    previousPatientLocaleRef.current = locale;
+    if (!currentUser || !callAlertsEnabled) return;
+
+    let isCurrent = true;
+    const updatePushLocale = async () => {
+      try {
+        const registration = await navigator.serviceWorker.getRegistration();
+        const subscription = await registration?.pushManager.getSubscription();
+        if (!subscription) return;
+
+        const { data: { session }, error: sessionError } = await patientSupabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        if (!session?.access_token) throw new Error('Sign in again to update notification language.');
+
+        const response = await fetch('/api/push/subscriptions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            subscription: subscription.toJSON(),
+            locale: patientLocaleRef.current,
+          }),
+        });
+        const result = await response.json() as { error?: string };
+        if (!response.ok) throw new Error(result.error || 'Unable to update notification language.');
+      } catch (error: unknown) {
+        if (isCurrent) console.error('Updating patient push language failed:', error);
+      }
+    };
+
+    void updatePushLocale();
     return () => {
       isCurrent = false;
     };
-  }, [callAlertTicketId, callAlertTicketStatus, callAlertsEnabled, confirmedTicket?.patient_user_id, currentUser]);
+  }, [callAlertsEnabled, currentUser, locale]);
 
   useEffect(() => {
     let clockTimeout: number;
@@ -3601,15 +3681,27 @@ function DoctorBookingDirectoryContent() {
   }, [currentUser]);
 
   useEffect(() => {
-    if (!urlTicketId) return;
+    if (!urlTrackingCredential) {
+      dismissedTrackingCredentialRef.current = null;
+      return;
+    }
+    if (
+      !urlTicketId
+      || dismissedTrackingCredentialRef.current === urlTrackingCredential
+    ) return;
     const ticketId = urlTicketId;
 
     if (!authReady) return;
     let isActive = true;
+    const requestId = ++linkedTrackingRequestRef.current;
+    const isCurrentRequest = () => (
+      isActive && linkedTrackingRequestRef.current === requestId
+    );
+    setActiveTab('TRACKER');
 
     async function loadLinkedTicket() {
       await Promise.resolve();
-      if (!isActive) return;
+      if (!isCurrentRequest()) return;
       setTrackerError('');
       if (urlTicketSignature === null && !currentUser) {
         setShowAuthModal(true);
@@ -3660,7 +3752,7 @@ function DoctorBookingDirectoryContent() {
               .eq('patient_user_id', currentUser.id)
               .maybeSingle();
 
-            if (!isActive) return;
+            if (!isCurrentRequest()) return;
             if (ownerLookupError) throw ownerLookupError;
             if (ownedTicket) {
               const status = ownedTicket.booking_date < getClinicDateString()
@@ -3671,6 +3763,7 @@ function DoctorBookingDirectoryContent() {
               const slot = Array.isArray(ownedTicket.doctor_slots)
                 ? ownedTicket.doctor_slots[0]
                 : ownedTicket.doctor_slots;
+              setActiveTab('TRACKER');
               setIsSharedTicketViewer(false);
               setSharedTrackingCredential(null);
               setConfirmedTicket({
@@ -3704,7 +3797,7 @@ function DoctorBookingDirectoryContent() {
           setSharedTrackingCredential(credential);
           setActiveTab('TRACKER');
           const snapshot = await fetchSharedTrackingSnapshot(credential);
-          if (isActive) {
+          if (isCurrentRequest()) {
             setConfirmedTicket(toSharedConfirmedTicket(snapshot));
             setNowServingToken(snapshot.now_serving_token);
             setPatientsAhead(snapshot.patients_ahead);
@@ -3750,7 +3843,7 @@ function DoctorBookingDirectoryContent() {
 
         if (error) throw error;
         if (!ticket) {
-          if (isActive) setTrackerError('This token could not be found for your account.');
+          if (isCurrentRequest()) setTrackerError('This token could not be found for your account.');
           return;
         }
 
@@ -3763,7 +3856,7 @@ function DoctorBookingDirectoryContent() {
           ? ticket.doctor_slots[0]
           : ticket.doctor_slots;
 
-        if (isActive) {
+        if (isCurrentRequest()) {
           setConfirmedTicket({
             id: ticket.id,
             patient_user_id: ticket.patient_user_id,
@@ -3789,9 +3882,11 @@ function DoctorBookingDirectoryContent() {
         }
       } catch (error: unknown) {
         console.error('WhatsApp token tracking link lookup failed:', error);
-        if (isActive) setTrackerError(getErrorMessage(error, 'Unable to load this token. Please try again.'));
+        if (isCurrentRequest()) {
+          setTrackerError(getErrorMessage(error, 'Unable to load this token. Please try again.'));
+        }
       } finally {
-        if (isActive) setTrackerLoading(false);
+        if (isCurrentRequest()) setTrackerLoading(false);
       }
     }
 
@@ -3799,7 +3894,7 @@ function DoctorBookingDirectoryContent() {
     return () => {
       isActive = false;
     };
-  }, [urlTicketId, urlTicketSignature, authReady, currentUser]);
+  }, [urlTrackingCredential, urlTicketId, urlTicketSignature, authReady, currentUser]);
 
   useEffect(() => {
     if (activeTab !== 'TRACKER' || !currentUser) return;
@@ -4092,9 +4187,12 @@ function DoctorBookingDirectoryContent() {
   );
   const confirmedTicketShiftName = confirmedTicket?.slot_name.trim() ?? '';
   const confirmedTicketShiftLabel = confirmedTicketShiftName
-    ? confirmedTicketShiftName.toLowerCase().endsWith(' shift')
-      ? confirmedTicketShiftName
-      : `${confirmedTicketShiftName} Shift`
+    ? translatePatientShiftName(
+      locale,
+      confirmedTicketShiftName.toLowerCase().endsWith(' shift')
+        ? confirmedTicketShiftName
+        : `${confirmedTicketShiftName} Shift`
+    )
     : '';
   const nowServingTokenLabel = nowServingToken?.trim();
   const modalDoctor = selectedDoctor ?? detailsDoctor;
@@ -4135,8 +4233,40 @@ function DoctorBookingDirectoryContent() {
           : 'bg-blue-50 text-blue-700';
   const historyDetailsShortBookingId = historyDetailsTicket?.id.slice(0, 8).toUpperCase() ?? '';
   const handleBookNewToken = useCallback(() => {
+    const url = new URL(window.location.href);
+    const currentCredential = url.searchParams.get('ticket_id');
+    if (currentCredential) {
+      dismissedTrackingCredentialRef.current = currentCredential;
+    }
+    url.searchParams.delete('ticket_id');
+    url.searchParams.delete('signature');
+    const historyState = window.history.state && typeof window.history.state === 'object'
+      ? { ...window.history.state }
+      : {};
+    delete historyState.mediQueueView;
+    delete historyState.mediQueuePayload;
+    window.history.replaceState(
+      historyState,
+      '',
+      `${url.pathname}${url.search}${url.hash}`
+    );
+    linkedTrackingRequestRef.current += 1;
+    trackerRequestRef.current += 1;
     setActiveTab('DIRECTORY');
     setConfirmedTicket(null);
+    setIsSharedTicketViewer(false);
+    setSharedTrackingCredential(null);
+    setTrackerError('');
+    setTrackerLoading(false);
+    setNowServingToken(null);
+    setPatientsAhead(0);
+    setPatientsAheadByTicketId({});
+    setLiveEstimatedWait(null);
+    setWaitTimeUnavailable(false);
+    setTrackedDoctor(null);
+    setExpandedConfirmedTicketId(null);
+    setShowAuthModal(false);
+    setAuthNotice('');
   }, []);
   return (
     <div className="booking-motion-root min-h-screen scroll-smooth bg-slate-50 pb-16 text-slate-900">
@@ -4172,7 +4302,7 @@ function DoctorBookingDirectoryContent() {
           <button
             type="button"
             onClick={() => setScheduleUpdateToast('')}
-            aria-label="Dismiss schedule update notification"
+            aria-label={t('Dismiss schedule update notification')}
             className="text-emerald-600 hover:text-emerald-800"
           >
             <XCircle className="h-4 w-4" />
@@ -4186,11 +4316,11 @@ function DoctorBookingDirectoryContent() {
           aria-live="polite"
         >
           <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
-          <span className="flex-1">{patientAccountToast}</span>
+          <span className="flex-1">{t(patientAccountToast)}</span>
           <button
             type="button"
             onClick={() => setPatientAccountToast('')}
-            aria-label="Dismiss account notification"
+            aria-label={t('Dismiss account notification')}
             className="text-emerald-600 hover:text-emerald-800"
           >
             <XCircle className="h-4 w-4" />
@@ -4209,10 +4339,10 @@ function DoctorBookingDirectoryContent() {
               <div className="min-w-0">
                 <h1 className="truncate text-sm font-black tracking-tight min-[420px]:text-base sm:text-xl">
                   <span className="min-[420px]:hidden">MediQueue</span>
-                  <span className="hidden min-[420px]:inline">MediQueue Patient Portal</span>
+                  <span className="hidden min-[420px]:inline">{t('MediQueue Patient Portal')}</span>
                 </h1>
                 <p className="hidden truncate text-[10px] text-slate-400 min-[420px]:block sm:text-xs">
-                  Quick token booking & real-time queue tracker
+                  {t('Quick token booking & real-time queue tracker')}
                 </p>
               </div>
             </div>
@@ -4221,18 +4351,18 @@ function DoctorBookingDirectoryContent() {
               <button
                 type="button"
                 onClick={handleBookNewToken}
-                aria-label="Book New Token"
+                aria-label={t('Book New Token')}
                 className="min-h-10 shrink-0 whitespace-nowrap rounded-xl border border-transparent bg-blue-600 px-2 py-2 text-[10px] font-bold text-white shadow-lg shadow-blue-900/20 transition-all hover:bg-blue-500 hover:shadow-blue-900/30 cursor-pointer sm:min-h-11 sm:border-0 sm:px-4 sm:py-2.5 sm:text-xs"
               >
-                <span className="min-[420px]:hidden">Book</span>
-                <span className="hidden min-[420px]:inline">Book New Token</span>
+                <span className="min-[420px]:hidden">{t('Book')}</span>
+                <span className="hidden min-[420px]:inline">{t('Book New Token')}</span>
               </button>
 
               {currentUser && (
                 <div ref={profileMenuRef} className="relative shrink-0">
                   <button
                     type="button"
-                    aria-label="Open profile menu"
+                    aria-label={t('Open profile menu')}
                     aria-expanded={showProfileMenu}
                     onClick={() => setShowProfileMenu((open) => !open)}
                     className="group flex min-h-10 min-w-0 items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-2 py-2 text-left shadow-lg shadow-black/10 transition-all hover:border-blue-400 hover:bg-slate-800 cursor-pointer sm:min-h-11 sm:gap-2 sm:px-2.5 sm:py-2.5"
@@ -4261,23 +4391,23 @@ function DoctorBookingDirectoryContent() {
                       <button
                         type="button"
                         onClick={openPatientSettings}
-                        aria-label="Open patient settings"
-                        title="Patient Settings"
+                        aria-label={t('Open patient settings')}
+                        title={t('Patient Settings')}
                         className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-700 text-slate-300 transition hover:border-blue-400 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
                       >
                         <Settings className="h-4 w-4" />
                       </button>
                     </div>
-                    <p className="mt-3 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Patient account</p>
+                    <p className="mt-3 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">{t('Patient account')}</p>
                   </div>
                   <div className="space-y-1 p-2">
                     {globalFreeModeEnabled === false && (
                       <div className="space-y-3 rounded-2xl bg-blue-50 px-3 py-3">
                         <div className="flex items-center justify-between gap-3">
-                          <span className="text-xs font-bold text-slate-700">Free Tokens Left</span>
+                          <span className="text-xs font-bold text-slate-700">{t('Free Tokens Left')}</span>
                           <span className="rounded-full bg-white px-2.5 py-1 text-xs font-black text-blue-700 shadow-sm">
                             {patientAccountProfileLoading
-                              ? 'Loading...'
+                              ? t('Loading...')
                               : patientAccountProfile?.free_tokens_balance ?? '--'}
                           </span>
                         </div>
@@ -4286,7 +4416,7 @@ function DoctorBookingDirectoryContent() {
                     {patientAccountProfileError && (
                       (globalFreeModeEnabled === false || referralSystemEnabled) && (
                         <p className="px-3 py-1 text-[10px] leading-4 text-rose-600" role="status">
-                          {patientAccountProfileError}
+                          {t(patientAccountProfileError)}
                         </p>
                       )
                     )}
@@ -4294,10 +4424,10 @@ function DoctorBookingDirectoryContent() {
                       <div className="space-y-2 rounded-2xl bg-blue-50 px-3 py-3">
                         <div className="flex items-center justify-between gap-2">
                           <span className="min-w-0">
-                            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">Referral Code</span>
+                            <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500">{t('Referral Code')}</span>
                             <span className="mt-1 block break-all font-mono text-sm font-black text-slate-800">
                               {patientAccountProfileLoading
-                                ? 'Loading...'
+                                ? t('Loading...')
                                 : patientAccountProfile?.referral_code || '--'}
                             </span>
                           </span>
@@ -4305,13 +4435,13 @@ function DoctorBookingDirectoryContent() {
                             type="button"
                             onClick={() => void handleCopyReferralCode()}
                             disabled={!patientAccountProfile?.referral_code}
-                            aria-label="Copy referral code"
+                            aria-label={t('Copy referral code')}
                             className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-blue-200 bg-white px-3 py-2 text-xs font-bold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {referralCopyMessage === 'Referral code copied.'
                               ? <Check className="h-3.5 w-3.5" />
                               : <Copy className="h-3.5 w-3.5" />}
-                            {referralCopyMessage === 'Referral code copied.' ? 'Copied' : 'Copy'}
+                            {referralCopyMessage === 'Referral code copied.' ? t('Copied') : t('Copy')}
                           </button>
                         </div>
                         {referralCopyMessage && (
@@ -4321,7 +4451,7 @@ function DoctorBookingDirectoryContent() {
                             }`}
                             role="status"
                           >
-                            {referralCopyMessage}
+                            {t(referralCopyMessage)}
                           </p>
                         )}
                       </div>
@@ -4334,7 +4464,7 @@ function DoctorBookingDirectoryContent() {
                       <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
                         <Compass className="h-4 w-4" />
                       </span>
-                      <span>Track My Turn</span>
+                      <span>{t('Track My Turn')}</span>
                     </button>
                     <button
                       type="button"
@@ -4344,7 +4474,7 @@ function DoctorBookingDirectoryContent() {
                       <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-violet-50 text-violet-600">
                         <HistoryIcon className="h-4 w-4" />
                       </span>
-                      <span>Booking History</span>
+                      <span>{t('Booking History')}</span>
                     </button>
                     <div className="my-1 border-t border-slate-100" />
                     <div className="flex items-center justify-between gap-3 rounded-2xl px-3 py-3">
@@ -4352,12 +4482,12 @@ function DoctorBookingDirectoryContent() {
                         <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
                           <Bell className="h-4 w-4" />
                         </span>
-                        <span className="block text-xs font-bold text-slate-700">Call alerts</span>
+                        <span className="block text-xs font-bold text-slate-700">{t('Call alerts')}</span>
                       </span>
                       <button
                         type="button"
                         role="switch"
-                        aria-label="Call alerts"
+                        aria-label={t('Call alerts')}
                         aria-checked={callAlertsEnabled}
                         disabled={callAlertLoading || !currentUser || callAlertPreference?.userId !== currentUser.id}
                         onClick={() => void (callAlertsEnabled ? disableCallAlerts() : enableCallAlerts())}
@@ -4374,7 +4504,7 @@ function DoctorBookingDirectoryContent() {
                     </div>
                     {callAlertMessage && (
                       <p className="px-3 pb-2 text-[10px] font-medium leading-4 text-slate-500" role="status">
-                        {callAlertMessage}
+                        {t(callAlertMessage)}
                       </p>
                     )}
                     <div className="my-1 border-t border-slate-100" />
@@ -4387,7 +4517,7 @@ function DoctorBookingDirectoryContent() {
                       <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
                         <LogOut className="h-4 w-4" />
                       </span>
-                      <span>{authLoading ? 'Signing out...' : 'Log Out'}</span>
+                      <span>{t(authLoading ? 'Signing out...' : 'Log Out')}</span>
                     </button>
                   </div>
                     </div>
@@ -4405,15 +4535,16 @@ function DoctorBookingDirectoryContent() {
                   className="flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-blue-500/40 bg-blue-600 px-2 py-2.5 text-[10px] font-bold text-white transition-colors hover:bg-blue-700 cursor-pointer sm:min-h-11 sm:px-4 sm:text-xs"
                 >
                   <UserRound className="h-3.5 w-3.5" />
-                  Sign In
+                  {t('Sign In')}
                 </button>
               )}
+              <PatientLanguageToggle />
             </div>
         </div>
         </div>
       </header>
 
-      {activeTab === 'DIRECTORY' && (
+      {activeTab === 'DIRECTORY' && !isTrackingTicketView && (
         <div className="mx-auto mt-5 max-w-5xl px-4 sm:px-6">
           <div className="flex w-full flex-col items-stretch gap-3 sm:flex-row sm:items-center">
             <div className="relative min-w-0 flex-1">
@@ -4421,14 +4552,14 @@ function DoctorBookingDirectoryContent() {
                 <Search className="h-5 w-5" />
               </div>
               <label className="sr-only" htmlFor="doctor-directory-search">
-                Search doctors, clinics, specialties, cities, and addresses
+                {t('Search doctors, clinics, specialties, cities, and addresses')}
               </label>
               <IndianCityField
                 id="doctor-directory-search"
                 required={false}
                 value={searchQuery}
                 onChange={setSearchQuery}
-                placeholder="Search doctors, clinics, or cities..."
+                placeholder={t('Search doctors, clinics, or cities...')}
                 showNoMatches={false}
                 clearable
                 className="w-full min-w-0 rounded-2xl border border-slate-200 bg-white py-3.5 pl-12 pr-12 text-sm text-slate-900 shadow-sm transition-all placeholder-slate-400 focus:border-transparent focus:outline-hidden focus:ring-2 focus:ring-blue-500"
@@ -4440,6 +4571,7 @@ function DoctorBookingDirectoryContent() {
                 latitude: doctor.clinic_latitude,
                 longitude: doctor.clinic_longitude,
               }))}
+              isTrackingTicketView={isTrackingTicketView}
               onSelectionChange={setLocationSelection}
             />
           </div>
@@ -4476,7 +4608,7 @@ function DoctorBookingDirectoryContent() {
                 ? <XCircle className="w-12 h-12 mx-auto mb-2 text-white/90" />
                 : <CheckCircle2 className="w-12 h-12 mx-auto mb-2 text-white/90" />}
               <h2 className="text-xl font-black tracking-tight">
-                {confirmedTicket.status === 'cancelled'
+                {t(confirmedTicket.status === 'cancelled'
                   ? 'Token Cancelled'
                   : confirmedTicket.status === 'expired'
                   ? 'Token Expired'
@@ -4488,16 +4620,18 @@ function DoctorBookingDirectoryContent() {
                   ? '🔔 It’s Your Turn! Please Enter Cabin'
                   : confirmedTicketWaitingBeforeShift
                   ? confirmedTicketShiftLabel
-                    ? `Queued for ${confirmedTicketShiftLabel}`
+                    ? 'Queued for {shift}'
                     : 'Token Confirmed'
                   : confirmedTicketIsNextInLine
                   ? 'You Are Next in Line!'
                   : confirmedTicketOvertime
                   ? 'Overtime · Queue Active'
-                  : 'Token Confirmed & Queued'}
+                  : 'Token Confirmed & Queued', {
+                    shift: confirmedTicketShiftLabel || '',
+                  })}
               </h2>
               <p className="text-xs text-white/80 mt-0.5">
-                {confirmedTicket.status === 'cancelled'
+                {t(confirmedTicket.status === 'cancelled'
                   ? 'This token has been cancelled and is no longer active.'
                   : confirmedTicket.status === 'expired'
                   ? 'This token was not served on its booking day. Please book a new token if you still need a consultation.'
@@ -4506,31 +4640,36 @@ function DoctorBookingDirectoryContent() {
                   : confirmedTicket.status === 'completed'
                   ? 'Thank you for visiting! Wishing you a speedy recovery.'
                   : confirmedTicketIsCurrentlyServing
-                  ? `You are now in consultation. Please proceed to ${formatRoomLabel(confirmedTicket.room_number)}.`
+                  ? 'You are now in consultation. Please proceed to {room}.'
                   : confirmedTicketWaitingBeforeShift
-                  ? `The ${confirmedTicketShiftLabel.toLowerCase() || 'scheduled shift'} has not started yet.`
+                  ? 'The {shift} has not started yet.'
                   : confirmedTicketIsNextInLine
                   ? confirmedTicketOvertime
                     ? 'The scheduled shift has ended, and you are next in line. Please be ready to enter when called.'
                     : 'You are next in line. Please be ready to enter when called.'
                   : confirmedTicketOvertime
                   ? 'The scheduled shift has ended, but your token is still queued.'
-                  : 'Your token is queued. Live updates are active; keep this screen open.'}
+                  : 'Your token is queued. Live updates are active; keep this screen open.', {
+                    room: formatRoomLabel(confirmedTicket.room_number, locale),
+                    shift: confirmedTicketShiftLabel || t('scheduled shift'),
+                  })}
               </p>
               {isSharedTicketViewer && (
                 <p className="mt-3 rounded-xl bg-white/15 px-3 py-2 text-xs font-semibold text-white">
-                  Read-only shared view. Signing in opens only your account; it won&apos;t unlock this ticket.
+                  {t('Read-only shared view. Signing in opens only your account; it won’t unlock this ticket.')}
                 </p>
               )}
               {isSharedTicketViewer && trackerError && (
                 <p role="status" className="mt-2 text-xs font-semibold text-white/90">
-                  {trackerError}
+                  {t(trackerError)}
                 </p>
               )}
               {trackedDoctor && trackedDoctor.id === confirmedTicket.doctor_id && trackedDoctor.opd_status === 'PAUSED' && (
                 <div className="mt-4 flex min-h-12 items-start gap-2 rounded-xl bg-amber-500 p-3 text-left text-xs font-bold leading-4 text-white shadow-sm animate-pulse">
                   <Volume2 className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span className="min-w-0 break-words">Notice: {trackedDoctor.broadcast_message || 'Doctor is temporarily delayed.'}</span>
+                  <span className="min-w-0 break-words">{t('Notice: {message}', {
+                    message: trackedDoctor.broadcast_message || t('Doctor is temporarily delayed.'),
+                  })}</span>
                 </div>
               )}
             </div>
@@ -4540,22 +4679,22 @@ function DoctorBookingDirectoryContent() {
               {/* Token Number Display */}
               <div className="text-center py-4 bg-slate-50 rounded-2xl border border-slate-200/60">
                 <span className="text-xs font-bold text-slate-400 uppercase tracking-widest block mb-1">
-                  Your Token Number
+                  {t('Your Token Number')}
                 </span>
                 <span className="text-5xl font-black text-blue-600 tracking-tight font-mono">
                   {confirmedTicket.token_code}
                 </span>
                 <p className="mt-2 text-xs font-semibold text-slate-600">
-                  {confirmedTicket.slot_name}
+                  {translatePatientShiftName(locale, confirmedTicket.slot_name)}
                   {confirmedTicket.slot_start_time && confirmedTicket.slot_end_time
-                    ? ` · ${formatDoctorSlotTiming({
+                    ? ` · ${formatPatientScheduleText(locale, formatDoctorSlotTiming({
                       start_time: confirmedTicket.slot_start_time,
                       end_time: confirmedTicket.slot_end_time,
-                    })}`
+                    }))}`
                     : ''}
                 </p>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  {new Date(`${confirmedTicket.booking_date}T12:00:00`).toLocaleDateString('en-IN', {
+                  {new Date(`${confirmedTicket.booking_date}T12:00:00`).toLocaleDateString(locale === 'hi' ? 'hi-IN' : 'en-IN', {
                     day: 'numeric',
                     month: 'long',
                     year: 'numeric',
@@ -4589,32 +4728,32 @@ function DoctorBookingDirectoryContent() {
                 )}
                 className="flex min-h-8 w-full items-center justify-center gap-1.5 py-1 text-xs font-bold text-slate-600 transition hover:text-blue-700 focus-visible:rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 cursor-pointer print:hidden"
               >
-                {expandedConfirmedTicketId === confirmedTicket.id ? 'Show less' : 'Show more details'}
+                {t(expandedConfirmedTicketId === confirmedTicket.id ? 'Show less' : 'Show more details')}
                 <ChevronDown className={`h-4 w-4 transition-transform ${expandedConfirmedTicketId === confirmedTicket.id ? 'rotate-180' : ''}`} />
               </button>
 
               <div id="confirmed-ticket-details" hidden={expandedConfirmedTicketId !== confirmedTicket.id}>
                 <div className="space-y-3 border-y border-slate-100 py-4 text-xs">
                   <div className="flex items-center justify-between">
-                    <span className="font-medium text-slate-400">Patient:</span>
+                    <span className="font-medium text-slate-400">{t('Patient')}:</span>
                     <span className="font-bold text-slate-800">{confirmedTicket.patient_name}</span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="font-medium text-slate-400">Clinic:</span>
+                    <span className="font-medium text-slate-400">{t('Clinic')}:</span>
                     <span className="font-bold text-slate-800">{confirmedTicket.clinic_name}</span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="font-medium text-slate-400">Doctor:</span>
+                    <span className="font-medium text-slate-400">{t('Doctor')}:</span>
                     <span className="font-bold text-slate-800">{confirmedTicket.doctor_name} ({confirmedTicket.room_number})</span>
                   </div>
                   {!isSharedTicketViewer && (
                     <div className="flex items-center justify-between">
-                      <span className="font-medium text-slate-400">Registered Mobile:</span>
+                      <span className="font-medium text-slate-400">{t('Registered Mobile')}:</span>
                       <span className="font-bold text-slate-800">+91 {confirmedTicket.phone}</span>
                     </div>
                   )}
                   <div className="flex items-center justify-between">
-                    <span className="font-medium text-slate-400">Status:</span>
+                    <span className="font-medium text-slate-400">{t('Status')}:</span>
                     <span className={`text-xs font-black uppercase ${
                       confirmedTicket.status === 'expired'
                         ? 'text-slate-600'
@@ -4628,7 +4767,7 @@ function DoctorBookingDirectoryContent() {
                         ? 'text-blue-600'
                         : 'text-amber-600'
                     }`}>
-                      {confirmedTicket.status === 'cancelled'
+                      {t(confirmedTicket.status === 'cancelled'
                         ? 'Token Cancelled'
                         : confirmedTicket.status === 'expired'
                         ? 'Token Expired'
@@ -4638,13 +4777,13 @@ function DoctorBookingDirectoryContent() {
                         ? 'Completed'
                         : confirmedTicket.status === 'in-consultation'
                         ? 'Consulting Now'
-                        : 'In Waiting Line'}
+                        : 'In Waiting Line')}
                     </span>
                   </div>
                 </div>
 
                 <p className="mt-4 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-center text-xs font-medium leading-relaxed text-blue-800">
-                  Doctor consultation fees, if applicable, are payable directly at the clinic/hospital.
+                  {t('Doctor consultation fees, if applicable, are payable directly at the clinic/hospital.')}
                 </p>
               </div>
 
@@ -4663,7 +4802,7 @@ function DoctorBookingDirectoryContent() {
                         }`}
                       >
                         <Copy className="w-4 h-4" />
-                        <span>{copyTrackingLinkLoading ? 'Creating Link...' : 'Copy Read-Only Tracking Link'}</span>
+                        <span>{t(copyTrackingLinkLoading ? 'Creating Link...' : 'Copy Read-Only Tracking Link')}</span>
                       </button>
                       {copyTrackingLinkMessage && (
                         <p
@@ -4674,7 +4813,7 @@ function DoctorBookingDirectoryContent() {
                               : 'text-rose-600'
                           } ${confirmedTicket.status === 'waiting' ? 'col-span-2' : ''}`}
                         >
-                          {copyTrackingLinkMessage}
+                          {t(copyTrackingLinkMessage)}
                         </p>
                       )}
                     </>
@@ -4694,8 +4833,8 @@ function DoctorBookingDirectoryContent() {
                     <Printer className="w-4 h-4 shrink-0" />
                     <span>
                       {paymentReceiptRequired && !printReceiptState
-                        ? 'Loading receipt...'
-                        : 'Print / Save Slip'}
+                        ? t('Loading receipt...')
+                        : t('Print / Save Slip')}
                     </span>
                   </button>
 
@@ -4710,13 +4849,13 @@ function DoctorBookingDirectoryContent() {
                         className="flex h-11 min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-rose-200 px-2 text-[10px] font-bold text-rose-600 transition-colors hover:bg-rose-50 cursor-pointer disabled:opacity-50"
                       >
                         <XCircle className="w-4 h-4 shrink-0" />
-                        <span>{cancelLoading ? 'Cancelling Token...' : 'Cancel My Booking'}</span>
+                        <span>{t(cancelLoading ? 'Cancelling Token...' : 'Cancel My Booking')}</span>
                       </button>
                     )}
                 </div>
                 {printReceiptState?.status === 'error' && (
                   <p role="alert" className="col-span-2 text-center text-xs font-semibold text-rose-700">
-                    {printReceiptState.message}
+                    {t(printReceiptState.message)}
                   </p>
                 )}
 
@@ -4725,7 +4864,7 @@ function DoctorBookingDirectoryContent() {
                   && currentUser?.id === confirmedTicket.patient_user_id
                   && patientCancellationClosed && (
                     <p className="col-span-2 rounded-xl bg-amber-50 px-3 py-2 text-center text-[11px] font-semibold text-amber-800">
-                      Need to cancel? Please call clinic reception.
+                      {t('Need to cancel? Please call clinic reception.')}
                     </p>
                   )}
 
@@ -4738,7 +4877,7 @@ function DoctorBookingDirectoryContent() {
                       onClick={reopenPatientFeedback}
                       className="w-full rounded-xl py-2 text-center text-xs font-bold text-amber-700 transition-colors hover:bg-amber-50"
                     >
-                      Rate Visit
+                      {t('Rate Visit')}
                     </button>
                   )}
 
@@ -4768,7 +4907,7 @@ function DoctorBookingDirectoryContent() {
             >
               <button
                 type="button"
-                aria-label="Close feedback"
+                aria-label={t('Close feedback')}
                 disabled={ratingSaving}
                 onClick={dismissPatientFeedback}
                 className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full text-2xl leading-none text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
@@ -4780,13 +4919,13 @@ function DoctorBookingDirectoryContent() {
                 <Star className="h-6 w-6 fill-current" />
               </div>
               <h2 id="patient-feedback-title" className="text-center text-xl font-black text-slate-900">
-                How was your visit?
+                {t('How was your visit?')}
               </h2>
               <p id="patient-feedback-description" className="mt-2 text-center text-sm text-slate-600">
-                Rate your consultation with Dr. <span className="font-bold text-slate-800">{confirmedTicket.doctor_name.replace(/^(?:Dr\.?\s*)+/i, '')}</span>
+                {t('Rate your consultation with Dr.')} <span className="font-bold text-slate-800">{confirmedTicket.doctor_name.replace(/^(?:Dr\.?\s*)+/i, '')}</span>
               </p>
 
-              <div className="mt-6 flex justify-center gap-2" role="radiogroup" aria-label="Rate your consultation">
+              <div className="mt-6 flex justify-center gap-2" role="radiogroup" aria-label={t('Rate your consultation')}>
                 {[1, 2, 3, 4, 5].map((rating) => (
                   <button
                     key={rating}
@@ -4811,7 +4950,7 @@ function DoctorBookingDirectoryContent() {
               </div>
 
               <label htmlFor="patient-feedback-comment" className="mt-6 block text-sm font-bold text-slate-700">
-                Comments <span className="font-normal text-slate-400">(optional)</span>
+                {t('Comments (optional)')}
               </label>
               <textarea
                 id="patient-feedback-comment"
@@ -4819,14 +4958,14 @@ function DoctorBookingDirectoryContent() {
                 maxLength={2000}
                 value={patientFeedbackComment}
                 onChange={(event) => setPatientFeedbackComment(event.target.value)}
-                placeholder="Share any comments about your visit (optional)..."
+                placeholder={t('Share any comments about your visit (optional)...')}
                 disabled={ratingSaving}
                 className="mt-2 w-full resize-y rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 disabled:opacity-60"
               />
 
               {ratingMessage && (
                 <p role="alert" className="mt-3 text-center text-xs font-semibold text-rose-700">
-                  {ratingMessage}
+                  {t(ratingMessage)}
                 </p>
               )}
 
@@ -4836,7 +4975,7 @@ function DoctorBookingDirectoryContent() {
                 onClick={() => void handlePatientRating()}
                 className="mt-5 w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {ratingSaving ? 'Submitting...' : 'Submit Feedback'}
+                {t(ratingSaving ? 'Submitting...' : 'Submit Feedback')}
               </button>
               <button
                 type="button"
@@ -4844,7 +4983,7 @@ function DoctorBookingDirectoryContent() {
                 onClick={dismissPatientFeedback}
                 className="mt-2 w-full rounded-xl px-4 py-2.5 text-sm font-semibold text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
               >
-                Maybe Later
+                {t('Maybe Later')}
               </button>
             </section>
           </div>
@@ -4857,7 +4996,7 @@ function DoctorBookingDirectoryContent() {
             className="fixed bottom-6 left-1/2 z-[110] flex -translate-x-1/2 items-center gap-2 rounded-full bg-emerald-700 px-5 py-3 text-sm font-semibold text-white shadow-xl"
           >
             <CheckCircle2 className="h-4 w-4" />
-            {feedbackToast}
+            {t(feedbackToast)}
           </div>
         )}
 
@@ -4869,22 +5008,22 @@ function DoctorBookingDirectoryContent() {
                 <Compass className="h-6 w-6" />
               </div>
               <div>
-                <h2 className="text-lg font-black text-slate-900">Track My Turn</h2>
-                <p className="mt-1 text-xs text-slate-500">Choose one of your bookings to view its live queue status.</p>
+                <h2 className="text-lg font-black text-slate-900">{t('Track My Turn')}</h2>
+                <p className="mt-1 text-xs text-slate-500">{t('Choose one of your bookings to view its live queue status.')}</p>
               </div>
             </div>
 
             {trackerError && (
               <div role="alert" className="mb-4 flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
-                <span className="flex-1">{trackerError}</span>
+                <span className="flex-1">{t(trackerError)}</span>
               </div>
             )}
 
             {trackerLoading ? (
               <div className="rounded-3xl border border-slate-200 bg-white px-6 py-12 text-center shadow-sm">
                 <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-4 border-blue-600 border-t-transparent" />
-                <p className="text-sm font-bold text-slate-700">Loading your bookings...</p>
+                <p className="text-sm font-bold text-slate-700">{t('Loading your bookings...')}</p>
               </div>
             ) : trackerTickets.length > 0 ? (
               <div className="space-y-3">
@@ -4892,10 +5031,8 @@ function DoctorBookingDirectoryContent() {
                   const isYourTurn = ticket.status === 'waiting'
                     && patientsAheadByTicketId[ticket.id] === 0;
                   const statusLabel = isYourTurn
-                    ? 'Your turn'
-                    : ticket.status === 'in-consultation'
-                      ? 'In consultation'
-                      : ticket.status.charAt(0).toUpperCase() + ticket.status.slice(1);
+                    ? t('Your turn')
+                    : formatPatientTicketStatus(ticket.status, t);
                   const statusColor = isYourTurn
                     ? 'bg-emerald-50 text-emerald-700'
                     : ticket.status === 'waiting'
@@ -4913,7 +5050,7 @@ function DoctorBookingDirectoryContent() {
                   return (
                     <article key={ticket.id} className="grid grid-cols-[3.25rem_minmax(0,1fr)] items-center gap-x-3 gap-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-blue-200 hover:shadow-md sm:grid-cols-[3.25rem_minmax(0,1fr)_auto] sm:gap-x-4 sm:p-5">
                       <div className="flex h-14 w-[3.25rem] shrink-0 flex-col items-center justify-center rounded-xl bg-slate-950 text-white">
-                        <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">Token</span>
+                        <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">{t('Token')}</span>
                         <span className="text-sm font-black leading-5">{ticket.token_code}</span>
                       </div>
                       <div className="min-w-0 space-y-1">
@@ -4923,16 +5060,18 @@ function DoctorBookingDirectoryContent() {
                         </div>
                         <div id={`tracker-ticket-details-${ticket.id}`} hidden={expandedTrackerTicketId !== ticket.id}>
                           <p className="truncate text-xs font-semibold leading-5 text-slate-700">
-                            <span className="text-slate-400">Patient</span> · {ticket.patient_name}
+                            <span className="text-slate-400">{t('Patient')}</span> · {ticket.patient_name}
                           </p>
-                          <p className="truncate text-xs leading-5 text-slate-500">{ticket.clinic_name} · {ticket.room_number}</p>
+                          <p className="truncate text-xs leading-5 text-slate-500">
+                            {ticket.clinic_name} · {formatRoomLabel(ticket.room_number, locale)}
+                          </p>
                           <p className="text-[11px] leading-4 text-slate-400">
-                            {ticket.slot_name} · {ticket.slot_start_time && ticket.slot_end_time
-                              ? formatDoctorSlotTiming({
+                            {translatePatientShiftName(locale, ticket.slot_name)} · {ticket.slot_start_time && ticket.slot_end_time
+                              ? formatPatientScheduleText(locale, formatDoctorSlotTiming({
                                 start_time: ticket.slot_start_time,
                                 end_time: ticket.slot_end_time,
-                              })
-                              : 'OPD slot'} · {ticket.booking_date}
+                              }))
+                              : t('OPD slot')} · {ticket.booking_date}
                           </p>
                         </div>
                         <button
@@ -4944,7 +5083,7 @@ function DoctorBookingDirectoryContent() {
                           )}
                           className="inline-flex min-h-8 items-center gap-1 text-[11px] font-bold text-blue-700 hover:text-blue-900"
                         >
-                          {expandedTrackerTicketId === ticket.id ? 'Show less' : 'Show more details'}
+                          {t(expandedTrackerTicketId === ticket.id ? 'Show less' : 'Show more details')}
                           <ChevronDown className={`h-3.5 w-3.5 transition-transform ${expandedTrackerTicketId === ticket.id ? 'rotate-180' : ''}`} />
                         </button>
                       </div>
@@ -4960,7 +5099,7 @@ function DoctorBookingDirectoryContent() {
                         }}
                         className="col-span-2 inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700 sm:col-span-1 sm:w-auto"
                       >
-                        Track this turn
+                        {t('Track this turn')}
                         <ArrowRight className="h-4 w-4" />
                       </button>
                     </article>
@@ -4972,16 +5111,16 @@ function DoctorBookingDirectoryContent() {
                 <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-500">
                   <Ticket className="h-6 w-6" />
                 </div>
-                <h3 className="text-sm font-extrabold text-slate-900">No bookings for today</h3>
+                <h3 className="text-sm font-extrabold text-slate-900">{t('No bookings for today')}</h3>
                 <p className="mx-auto mt-1 max-w-sm text-xs leading-5 text-slate-500">
-                  Bookings made while signed in will appear here. You can track each booking separately.
+                  {t('Bookings made while signed in will appear here. You can track each booking separately.')}
                 </p>
                 <button
                   type="button"
                   onClick={() => setActiveTab('DIRECTORY')}
                   className="mt-5 inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-blue-700"
                 >
-                  Browse doctors
+                  {t('Browse doctors')}
                   <ArrowRight className="h-4 w-4" />
                 </button>
               </div>
@@ -4998,14 +5137,14 @@ function DoctorBookingDirectoryContent() {
               {trackerLoading || !trackerError ? (
                 <>
                   <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-4 border-blue-600 border-t-transparent" />
-                  <p className="text-sm font-bold text-slate-700">Loading shared token...</p>
+                  <p className="text-sm font-bold text-slate-700">{t('Loading shared token...')}</p>
                 </>
               ) : (
                 <>
                   <AlertCircle className="mx-auto mb-3 h-8 w-8 text-rose-500" />
-                  <h2 className="text-sm font-extrabold text-slate-900">Unable to open tracking link</h2>
+                  <h2 className="text-sm font-extrabold text-slate-900">{t('Unable to open tracking link')}</h2>
                   <p role="alert" className="mt-2 text-xs leading-5 text-rose-700">
-                    {trackerError || 'This shared tracking link is invalid or unavailable.'}
+                    {t(trackerError || 'This shared tracking link is invalid or unavailable.')}
                   </p>
                 </>
               )}
@@ -5013,25 +5152,25 @@ function DoctorBookingDirectoryContent() {
           )}
 
         {/* VIEW 3: DOCTOR DIRECTORY LIST */}
-        {activeTab === 'DIRECTORY' && !confirmedTicket && (
+        {activeTab === 'DIRECTORY' && !isTrackingTicketView && (
           <div>
             {queueRefreshFailed && (
               <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800" role="status">
-                Live doctor card data could not be refreshed. Retrying automatically.
+                {t('Live doctor card data could not be refreshed. Retrying automatically.')}
               </p>
             )}
 
             {loading ? (
               <div className="py-20 text-center">
                 <div className="w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-3"></div>
-                <p className="text-xs font-bold text-slate-400">Loading registered practitioners...</p>
+                <p className="text-xs font-bold text-slate-400">{t('Loading registered practitioners...')}</p>
               </div>
             ) : filteredDoctors.length === 0 ? (
               <div className="bg-white rounded-3xl p-12 text-center border border-slate-200 max-w-md mx-auto">
                 <Stethoscope className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-                <h3 className="text-sm font-bold text-slate-800">No doctors found</h3>
+                <h3 className="text-sm font-bold text-slate-800">{t('No doctors found')}</h3>
                 <p className="text-xs text-slate-400 mt-1">
-                  Try adjusting your search query or check back later.
+                  {t('Try adjusting your search query or check back later.')}
                 </p>
               </div>
             ) : (
@@ -5041,7 +5180,7 @@ function DoctorBookingDirectoryContent() {
                     <div
                       data-tactile
                       tabIndex={0}
-                      aria-label={`View details for ${doc.name}`}
+                      aria-label={t('View details for {doctor}', { doctor: doc.name })}
                       onClick={() => openDoctorDetails(doc)}
                       onKeyDown={(event) => {
                         if (event.target !== event.currentTarget) return;
@@ -5068,15 +5207,15 @@ function DoctorBookingDirectoryContent() {
                             </h3>
                             <p
                               className="mt-1 truncate text-[11px] font-medium leading-4 text-slate-500"
-                              title={`${doc.department_name} · ${doc.clinic_name} · ${formatRoomLabel(doc.room_number)}`}
+                              title={`${translatePatientSpecialty(locale, doc.department_name)} · ${doc.clinic_name} · ${formatRoomLabel(doc.room_number, locale)}`}
                             >
-                              {doc.department_name} · {doc.clinic_name} · {formatRoomLabel(doc.room_number)}
+                              {translatePatientSpecialty(locale, doc.department_name)} · {doc.clinic_name} · {formatRoomLabel(doc.room_number, locale)}
                             </p>
                           </div>
                         </div>
                         <div className="flex shrink-0 flex-col items-end gap-1.5">
                           <span
-                            aria-label={isDoctorOpdActive(doc, currentTime) ? 'OPD Active' : 'OPD Idle'}
+                            aria-label={t(isDoctorOpdActive(doc, currentTime) ? 'OPD Active' : 'OPD Idle')}
                             className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-extrabold leading-4 ${
                               isDoctorOpdActive(doc, currentTime)
                                 ? 'border-emerald-100 bg-emerald-50 text-emerald-600'
@@ -5086,11 +5225,11 @@ function DoctorBookingDirectoryContent() {
                             <span className={`h-1.5 w-1.5 rounded-full ${
                               isDoctorOpdActive(doc, currentTime) ? 'bg-emerald-500' : 'bg-rose-400'
                             }`} />
-                            {isDoctorOpdActive(doc, currentTime) ? 'ACTIVE' : 'IDLE'}
+                            {t(isDoctorOpdActive(doc, currentTime) ? 'ACTIVE' : 'IDLE')}
                           </span>
                           <div
                             className="inline-flex items-center gap-1 text-[11px] font-semibold leading-4 text-amber-700"
-                            aria-label={`Doctor rating ${formatDoctorRating(doc.rating)} out of 5`}
+                            aria-label={t('Doctor rating {rating} out of 5', { rating: formatDoctorRating(doc.rating) })}
                           >
                             <Star className="h-3 w-3 fill-current text-amber-400" />
                             <span>{formatDoctorRating(doc.rating)} / 5</span>
@@ -5100,7 +5239,12 @@ function DoctorBookingDirectoryContent() {
 
                       <div
                         className="mt-3 flex min-w-0 flex-wrap items-center gap-1.5"
-                        title={doc.opd_sessions.length > 0 ? formatOpdSessions(doc.opd_sessions) : `${doc.opd_timing} (${doc.opd_shift})`}
+                        title={formatPatientScheduleText(
+                          locale,
+                          doc.opd_sessions.length > 0
+                            ? formatOpdSessions(doc.opd_sessions)
+                            : `${doc.opd_timing} (${doc.opd_shift})`
+                        )}
                       >
                         {doc.opd_sessions.length > 0
                           ? doc.opd_sessions.map((session, index) => (
@@ -5109,17 +5253,23 @@ function DoctorBookingDirectoryContent() {
                               data-schedule-tooltip-trigger
                               key={`${session.shift}-${session.start_time}-${session.end_time}-${index}`}
                               className="flex min-h-8 min-w-0 max-w-full flex-none items-center gap-1.5 rounded-full border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-1.5 text-left text-[10px] font-semibold leading-4 text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-                              title={formatOpdSessions([session])}
-                              aria-label={`${formatCompactOpdSessions([session])}. Tap to see full schedule.`}
+                              title={formatPatientScheduleText(locale, formatOpdSessions([session]))}
+                              aria-label={t('{schedule}. Tap to see full schedule.', {
+                                schedule: formatPatientScheduleText(locale, formatCompactOpdSessions([session])),
+                              })}
                               aria-describedby={scheduleTooltip?.id === `schedule-tooltip-${doc.id}-${index}` ? scheduleTooltip.id : undefined}
                               onClick={(event) => {
                                 event.stopPropagation();
-                                toggleScheduleTooltip(event, `schedule-tooltip-${doc.id}-${index}`, formatOpdSessions([session]));
+                                toggleScheduleTooltip(
+                                  event,
+                                  `schedule-tooltip-${doc.id}-${index}`,
+                                  formatPatientScheduleText(locale, formatOpdSessions([session]))
+                                );
                               }}
                             >
                               <Clock className="h-3 w-3 shrink-0 text-blue-600" />
                               <span className="min-w-0 whitespace-normal break-words leading-4">
-                                {formatCompactOpdSessions([session])}
+                                {formatPatientScheduleText(locale, formatCompactOpdSessions([session]))}
                               </span>
                             </button>
                           ))
@@ -5128,17 +5278,23 @@ function DoctorBookingDirectoryContent() {
                               type="button"
                               data-schedule-tooltip-trigger
                               className="flex min-h-8 min-w-0 max-w-full flex-none items-center gap-1.5 rounded-full border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 px-3 py-1.5 text-left text-[10px] font-semibold leading-4 text-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-                              title={`${doc.opd_timing} (${doc.opd_shift})`}
-                              aria-label={`${doc.opd_timing} (${doc.opd_shift}). Tap to see full schedule.`}
+                              title={formatPatientScheduleText(locale, `${doc.opd_timing} (${doc.opd_shift})`)}
+                              aria-label={t('{schedule}. Tap to see full schedule.', {
+                                schedule: formatPatientScheduleText(locale, `${doc.opd_timing} (${doc.opd_shift})`),
+                              })}
                               aria-describedby={scheduleTooltip?.id === `schedule-tooltip-${doc.id}-legacy` ? scheduleTooltip.id : undefined}
                               onClick={(event) => {
                                 event.stopPropagation();
-                                toggleScheduleTooltip(event, `schedule-tooltip-${doc.id}-legacy`, `${doc.opd_timing} (${doc.opd_shift})`);
+                                toggleScheduleTooltip(
+                                  event,
+                                  `schedule-tooltip-${doc.id}-legacy`,
+                                  formatPatientScheduleText(locale, `${doc.opd_timing} (${doc.opd_shift})`)
+                                );
                               }}
                             >
                               <Clock className="h-3.5 w-3.5 shrink-0 text-blue-600" />
                               <span className="min-w-0 whitespace-normal break-words leading-4">
-                                {`${doc.opd_timing} (${doc.opd_shift})`}
+                                {formatPatientScheduleText(locale, `${doc.opd_timing} (${doc.opd_shift})`)}
                               </span>
                             </button>
                           )}
@@ -5148,7 +5304,9 @@ function DoctorBookingDirectoryContent() {
                         <div className={DOCTOR_CARD_STATUS_BANNER_CLASS}>
                           <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
                           <span className="min-w-0 break-words">
-                            Closed today: {getDoctorClosureReason(doc)}
+                            {t('Closed today: {reason}', {
+                              reason: translatePatientClosureReason(getDoctorClosureReason(doc) || '', t),
+                            })}
                           </span>
                         </div>
                       )}
@@ -5156,7 +5314,9 @@ function DoctorBookingDirectoryContent() {
                       {doc.opd_status === 'PAUSED' && (
                         <div className={DOCTOR_CARD_STATUS_BANNER_CLASS}>
                           <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
-                          <span className="min-w-0 break-words">OPD Paused: {doc.broadcast_message || 'Doctor is temporarily delayed.'}</span>
+                          <span className="min-w-0 break-words">{t('OPD Paused: {message}', {
+                            message: doc.broadcast_message || t('Doctor is temporarily delayed.'),
+                          })}</span>
                         </div>
                       )}
                     </div>
@@ -5165,17 +5325,19 @@ function DoctorBookingDirectoryContent() {
                       {(doc.waiting_count ?? 0) > 0 ? (
                         <div
                           className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-slate-500"
-                          aria-label={`${doc.waiting_count} ${doc.waiting_count === 1 ? 'patient' : 'patients'} waiting`}
+                          aria-label={t(doc.waiting_count === 1 ? '{count} patient waiting' : '{count} patients waiting', {
+                            count: doc.waiting_count ?? 0,
+                          })}
                         >
                           <Users className="h-3.5 w-3.5 shrink-0 text-blue-600" />
                           <span className="truncate">
-                            {doc.waiting_count} waiting
+                            {t('{count} waiting', { count: doc.waiting_count ?? 0 })}
                           </span>
                         </div>
                       ) : (
                         <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-slate-500">
                           <Users className="h-3.5 w-3.5 shrink-0 text-blue-600" />
-                          <span className="truncate">No patients waiting yet</span>
+                          <span className="truncate">{t('No patients waiting yet')}</span>
                         </div>
                       )}
 
@@ -5187,7 +5349,7 @@ function DoctorBookingDirectoryContent() {
                         {hasFreeToken
                           ? <Ticket className="h-3 w-3 shrink-0" />
                           : <IndianRupee className="h-3 w-3 shrink-0" />}
-                        {hasFreeToken ? 'Free token' : bookingFeeLabel}
+                        {hasFreeToken ? t('Free token') : t(bookingFeeLabel)}
                       </span>
                     </div>
                   </div>
@@ -5225,10 +5387,10 @@ function DoctorBookingDirectoryContent() {
                   </span>
                   <div className="min-w-0">
                     <span className="text-[10px] font-bold uppercase tracking-[0.18em] text-blue-200">
-                      {isBookingView ? 'Quick OPD booking' : 'Doctor details'}
+                      {t(isBookingView ? 'Quick OPD booking' : 'Doctor details')}
                     </span>
                     <h2 id="doctor-modal-title" className="break-words text-xl font-black tracking-tight sm:text-2xl">
-                      {isBookingView ? 'Book a token' : modalDoctor.name}
+                      {isBookingView ? t('Book a token') : modalDoctor.name}
                     </h2>
                     {!isBookingView && (modalDoctor.degree || modalDoctor.designation) && (
                       <p className="mt-1 break-words text-xs font-semibold text-blue-100/80">
@@ -5237,14 +5399,14 @@ function DoctorBookingDirectoryContent() {
                     )}
                     <p className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-blue-100/80">
                       <Building2 className="h-3.5 w-3.5 shrink-0" />
-                      <span className="whitespace-normal break-words">{modalDoctor.clinic_name || 'Clinic'} · Room {modalDoctor.room_number}</span>
+                      <span className="whitespace-normal break-words">{modalDoctor.clinic_name || t('Clinic')} · {t('Room')} {modalDoctor.room_number}</span>
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={closeDoctorModal}
-                  aria-label="Close doctor modal"
+                  aria-label={t('Close doctor modal')}
                   className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/10 text-xl font-bold text-white/75 transition-all duration-150 hover:bg-white/20 hover:text-white active:scale-[0.97]"
                 >
                   &times;
@@ -5252,7 +5414,7 @@ function DoctorBookingDirectoryContent() {
               </div>
               {!isBookingView && <div className="relative mt-5 flex flex-wrap items-center gap-2">
                 <span className="rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-[11px] font-bold text-white/90">
-                  {detailsDoctor.department_name}
+                  {translatePatientSpecialty(locale, detailsDoctor.department_name)}
                 </span>
                 <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-bold ${
                   detailsDoctor.opd_status === 'PAUSED'
@@ -5271,16 +5433,16 @@ function DoctorBookingDirectoryContent() {
                         : 'bg-blue-200'
                   }`} />
                   {detailsDoctor.opd_status === 'PAUSED'
-                    ? 'OPD paused'
+                    ? t('OPD paused')
                     : getDoctorClosureReason(detailsDoctor)
-                      ? 'Closed today'
+                      ? t('Closed today')
                       : isDoctorOpdActive(detailsDoctor, currentTime)
-                        ? 'OPD active now'
-                        : 'Outside OPD hours'}
+                        ? t('OPD active now')
+                        : t('Outside OPD hours')}
                 </span>
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/20 bg-amber-300/10 px-3 py-1.5 text-[11px] font-bold text-amber-100">
                   <Star className="h-3.5 w-3.5 fill-current" />
-                  {formatDoctorRating(detailsDoctor.rating)} <span className="font-medium text-amber-100/70">/ 5 rating</span>
+                  {formatDoctorRating(detailsDoctor.rating)} <span className="font-medium text-amber-100/70">/ 5 {t('rating')}</span>
                 </span>
               </div>}
             </div>
@@ -5299,8 +5461,8 @@ function DoctorBookingDirectoryContent() {
                       <MapPin className="h-4 w-4" />
                     </span>
                     <div>
-                      <h3 className="text-xs font-black text-slate-900">Clinic location</h3>
-                      <p className="text-[10px] font-medium text-slate-400">Where to find the doctor</p>
+                      <h3 className="text-xs font-black text-slate-900">{t('Clinic location')}</h3>
+                      <p className="text-[10px] font-medium text-slate-400">{t('Where to find the doctor')}</p>
                     </div>
                   </div>
                   {(detailsDoctor.clinic_address || detailsDoctor.clinic_city) ? (
@@ -5315,12 +5477,12 @@ function DoctorBookingDirectoryContent() {
                         className="mt-3 inline-flex items-center gap-1.5 text-xs font-bold text-blue-700 transition-colors hover:text-blue-900 hover:underline"
                       >
                         <MapPin className="h-3.5 w-3.5" />
-                        Open directions
+                        {t('Open directions')}
                         <ArrowRight className="h-3 w-3" />
                       </a>
                     </>
                   ) : (
-                    <p className="text-xs text-slate-400">Clinic address not provided.</p>
+                    <p className="text-xs text-slate-400">{t('Clinic address not provided.')}</p>
                   )}
                 </section>
 
@@ -5330,33 +5492,45 @@ function DoctorBookingDirectoryContent() {
                       <Clock className="h-4 w-4" />
                     </span>
                     <div>
-                      <h3 className="text-xs font-black text-slate-900">OPD timings</h3>
-                      <p className="text-[10px] font-medium text-slate-400">Consultation hours</p>
+                      <h3 className="text-xs font-black text-slate-900">{t('OPD timings')}</h3>
+                      <p className="text-[10px] font-medium text-slate-400">{t('Consultation hours')}</p>
                     </div>
                   </div>
                   <div className="space-y-2">
                     {detailsDoctor.opd_sessions.length > 0 ? detailsDoctor.opd_sessions.map((session, index) => (
                       <ScrollReveal key={`${session.shift}-${session.start_time}-${session.end_time}-${index}`}>
                         <div className="flex items-center justify-between gap-3 rounded-xl bg-blue-50/70 px-3 py-2.5">
-                          <span className="text-xs font-bold text-blue-800">{session.shift}</span>
-                          <span className="text-right text-xs font-semibold text-slate-700">{formatCompactOpdSessions([session])}</span>
+                          <span className="text-xs font-bold text-blue-800">
+                            {translatePatientShiftName(locale, session.shift)}
+                          </span>
+                          <span className="text-right text-xs font-semibold text-slate-700">
+                            {formatPatientScheduleText(locale, formatCompactOpdSessions([session]))}
+                          </span>
                         </div>
                       </ScrollReveal>
                     )) : (
                       <p className="rounded-xl bg-blue-50/70 px-3 py-2.5 text-xs font-semibold text-slate-700">
-                        {[detailsDoctor.opd_timing, detailsDoctor.opd_shift].filter(Boolean).join(' · ') || 'Schedule not available'}
+                        {formatPatientScheduleText(
+                          locale,
+                          [detailsDoctor.opd_timing, detailsDoctor.opd_shift].filter(Boolean).join(' · ')
+                        ) || t('Schedule not available')}
                       </p>
                     )}
                   </div>
                   <div className="mt-3 space-y-2 border-t border-slate-100 pt-3">
                     <p className="flex items-start gap-2 text-xs leading-5 text-slate-600">
                       <CalendarDays className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
-                      <span><strong className="font-bold text-slate-700">Weekly off:</strong> {detailsDoctor.weekly_off_days.length > 0 ? detailsDoctor.weekly_off_days.join(', ') : 'Not specified'}</span>
+                      <span>
+                        <strong className="font-bold text-slate-700">{t('Weekly off:')}</strong>{' '}
+                        {detailsDoctor.weekly_off_days.length > 0
+                          ? detailsDoctor.weekly_off_days.map((day) => t(day)).join(', ')
+                          : t('Not specified')}
+                      </span>
                     </p>
                     {detailsDoctor.opd_holiday_dates.length > 0 && (
                       <p className="flex items-start gap-2 text-xs leading-5 text-slate-600">
                         <CalendarDays className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
-                        <span><strong className="font-bold text-slate-700">Holiday dates:</strong> {detailsDoctor.opd_holiday_dates.join(', ')}</span>
+                        <span><strong className="font-bold text-slate-700">{t('Holiday dates:')}</strong> {detailsDoctor.opd_holiday_dates.join(', ')}</span>
                       </p>
                     )}
                   </div>
@@ -5369,16 +5543,16 @@ function DoctorBookingDirectoryContent() {
                     <Users className="h-5 w-5" />
                   </span>
                   <div>
-                    <p className="text-sm font-black text-slate-900">Live queue</p>
+                    <p className="text-sm font-black text-slate-900">{t('Live queue')}</p>
                     <p className="text-xs text-slate-500">
-                      {(detailsDoctor.waiting_count ?? 0) > 0 ? 'Patients currently waiting' : 'No patients waiting right now'}
+                      {t((detailsDoctor.waiting_count ?? 0) > 0 ? 'Patients currently waiting' : 'No patients waiting right now')}
                     </p>
                   </div>
                 </div>
                 <span className="shrink-0 text-right">
                   <span className="block text-2xl font-black leading-none text-blue-700">{detailsDoctor.waiting_count ?? 0}</span>
                   <span className="mt-1 block text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    {(detailsDoctor.waiting_count ?? 0) === 1 ? 'patient' : 'patients'}
+                    {t((detailsDoctor.waiting_count ?? 0) === 1 ? 'patient' : 'patients')}
                   </span>
                 </span>
               </div>
@@ -5386,13 +5560,17 @@ function DoctorBookingDirectoryContent() {
               {getDoctorClosureReason(detailsDoctor) && (
                 <p className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-bold leading-5 text-amber-800">
                   <CalendarDays className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>Closed today: {getDoctorClosureReason(detailsDoctor)}</span>
+                  <span>{t('Closed today: {reason}', {
+                    reason: translatePatientClosureReason(getDoctorClosureReason(detailsDoctor) || '', t),
+                  })}</span>
                 </p>
               )}
               {detailsDoctor.opd_status === 'PAUSED' && (
                 <p className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-bold leading-5 text-amber-800">
                   <Clock className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>OPD paused: {detailsDoctor.broadcast_message || 'Doctor is temporarily delayed.'}</span>
+                  <span>{t('OPD paused: {message}', {
+                    message: detailsDoctor.broadcast_message || 'Doctor is temporarily delayed.',
+                  })}</span>
                 </p>
               )}
             </div>
@@ -5405,7 +5583,7 @@ function DoctorBookingDirectoryContent() {
                   onClick={closeDoctorModal}
                   className="min-h-11 flex-1 rounded-xl border border-slate-200 px-4 py-3 text-xs font-bold text-slate-600 transition-all duration-150 hover:bg-slate-50 active:scale-[0.97]"
                 >
-                  Close details
+                  {t('Close details')}
                 </button>
                 <button
                   type="button"
@@ -5437,8 +5615,8 @@ function DoctorBookingDirectoryContent() {
                   className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-3 text-xs font-bold text-white shadow-lg shadow-blue-900/15 transition-all duration-150 hover:bg-blue-700 hover:shadow-xl active:scale-[0.97] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none"
                 >
                   {getDoctorClosureReason(detailsDoctor)
-                    ? 'Closed Today'
-                    : currentUser ? 'Book a token' : 'Sign in to book'}
+                    ? t('Closed Today')
+                    : currentUser ? t('Book a token') : t('Sign in to book')}
                   {!getDoctorClosureReason(detailsDoctor) && <ArrowRight className="h-4 w-4" />}
                 </button>
             </div>
@@ -5463,15 +5641,15 @@ function DoctorBookingDirectoryContent() {
                     className="mb-2 inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
                   >
                     <ArrowLeft className="h-4 w-4" />
-                    Back
+                    {t('Back')}
                   </button>
                 )}
                 <span className="block text-[10px] font-extrabold uppercase tracking-[0.18em] text-blue-600">
-                  Patient profile
+                  {t('Patient profile')}
                 </span>
                 <div className="mt-1 flex flex-wrap items-center gap-2">
                   <h2 className="text-lg font-black text-slate-900">
-                    {selectedHistoryTicket ? 'Booking Details' : 'Booking History'}
+                    {t(selectedHistoryTicket ? 'Booking Details' : 'Booking History')}
                   </h2>
                   {selectedHistoryTicket && (
                     <>
@@ -5479,22 +5657,22 @@ function DoctorBookingDirectoryContent() {
                         {selectedHistoryTicket.token_code}
                       </span>
                       <span className={`rounded-full px-2.5 py-1 text-[10px] font-extrabold capitalize ${historyDetailsStatusClass}`}>
-                        {selectedHistoryTicket.status.replaceAll('-', ' ')}
+                        {formatPatientTicketStatus(selectedHistoryTicket.status, t)}
                       </span>
                     </>
                   )}
                 </div>
                 <p className="mt-1 truncate text-xs text-slate-500">
                   {selectedHistoryTicket
-                    ? `${historyDetailsDoctor?.name || 'Doctor'} · ${historyDetailsDoctor?.clinic_name || 'Clinic'}`
-                    : 'Your recent queue tokens and consultation status.'}
+                    ? `${historyDetailsDoctor?.name || t('Doctor')} · ${historyDetailsDoctor?.clinic_name || t('Clinic')}`
+                    : t('Your recent queue tokens and consultation status.')}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={closePatientHistory}
                 className="flex h-8 w-8 items-center justify-center rounded-xl text-lg font-bold text-slate-400 transition-colors hover:bg-white hover:text-slate-700 cursor-pointer"
-                aria-label="Close booking history"
+                aria-label={t('Close booking history')}
               >
                 &times;
               </button>
@@ -5507,17 +5685,17 @@ function DoctorBookingDirectoryContent() {
               {historyLoading ? (
                 <div className="py-12 text-center">
                   <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-4 border-blue-600 border-t-transparent" />
-                  <p className="text-xs font-bold text-slate-400">Loading your history...</p>
+                  <p className="text-xs font-bold text-slate-400">{t('Loading your history...')}</p>
                 </div>
               ) : historyError ? (
                 <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs font-semibold text-rose-700">
-                  {historyError}
+                  {t(historyError)}
                 </div>
               ) : historyTickets.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 px-5 py-12 text-center">
                   <HistoryIcon className="mx-auto mb-3 h-9 w-9 text-slate-300" />
-                  <h3 className="text-sm font-black text-slate-700">No bookings yet</h3>
-                  <p className="mt-1 text-xs text-slate-400">Your completed and active tokens will appear here.</p>
+                  <h3 className="text-sm font-black text-slate-700">{t('No bookings yet')}</h3>
+                  <p className="mt-1 text-xs text-slate-400">{t('Your completed and active tokens will appear here.')}</p>
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -5538,7 +5716,11 @@ function DoctorBookingDirectoryContent() {
                         key={ticket.id}
                         type="button"
                         onClick={() => void handleOpenHistoryDetails(ticket)}
-                        aria-label={`Open details for token ${ticket.token_code}, ${doctor?.name || 'Doctor'}, ${ticket.booking_date}`}
+                        aria-label={t('Open details for token {token}, {doctor}, {date}', {
+                          token: ticket.token_code,
+                          doctor: doctor?.name || t('Doctor'),
+                          date: ticket.booking_date,
+                        })}
                         className="group flex w-full items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3 text-left transition-colors hover:border-blue-200 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                       >
                         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-xs font-black text-blue-700">
@@ -5546,14 +5728,14 @@ function DoctorBookingDirectoryContent() {
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-black text-slate-800">
-                            {doctor?.name || 'Doctor consultation'}
+                            {doctor?.name || t('Doctor consultation')}
                           </span>
                           <span className="mt-0.5 block truncate text-[11px] text-slate-500">
                             {ticket.booking_date}
                           </span>
                         </span>
                         <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-extrabold capitalize ${statusClass}`}>
-                          {ticket.status.replaceAll('-', ' ')}
+                          {formatPatientTicketStatus(ticket.status, t)}
                         </span>
                         <ChevronRight className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-blue-600" />
                       </button>
@@ -5567,7 +5749,7 @@ function DoctorBookingDirectoryContent() {
               <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 sm:px-5">
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 px-3 py-2">
-                    <span className="text-xs font-medium text-slate-500">Booking ID</span>
+                    <span className="text-xs font-medium text-slate-500">{t('Booking ID')}</span>
                     <span className="font-mono text-xs font-bold text-slate-800">
                       {historyDetailsShortBookingId}
                     </span>
@@ -5575,55 +5757,55 @@ function DoctorBookingDirectoryContent() {
 
                   <section className="rounded-xl border border-slate-200 bg-white px-3 py-2">
                     <h3 className="text-xs font-extrabold uppercase tracking-[0.12em] text-slate-500">
-                      Payment Summary
+                      {t('Payment Summary')}
                     </h3>
                     <dl className="mt-1">
                       <BookingHistoryDetailRow
-                        label="Payment"
-                        value={historyDetailsReceipt?.kind === 'paid'
+                        label={t('Payment')}
+                        value={t(historyDetailsReceipt?.kind === 'paid'
                           ? 'PAID'
                           : historyDetailsIsPaid
                             ? historyDetailsReceiptState?.status === 'loading'
                               ? 'Loading payment details'
                               : 'Payment details unavailable'
-                            : 'FREE TOKEN'}
+                            : 'FREE TOKEN')}
                       />
                       {historyDetailsIsPaid ? (
                         <>
                           <BookingHistoryDetailRow
-                            label="Invoice No"
+                            label={t('Invoice No')}
                             value={historyDetailsReceipt?.kind === 'paid'
                               ? historyDetailsReceipt.invoice_no
-                              : historyDetailsTicket.invoice_no || 'Unavailable'}
+                              : historyDetailsTicket.invoice_no || t('Unavailable')}
                           />
                           <BookingHistoryDetailRow
-                            label="Payment ID"
+                            label={t('Payment ID')}
                             value={historyDetailsReceipt?.kind === 'paid'
                               ? historyDetailsReceipt.razorpay_payment_id
                               : historyDetailsReceiptState?.status === 'loading'
-                                ? 'Loading payment details'
-                                : 'Unavailable'}
+                                ? t('Loading payment details')
+                                : t('Unavailable')}
                           />
                           <BookingHistoryDetailRow
-                            label="Amount Paid"
+                            label={t('Amount Paid')}
                             value={historyDetailsReceipt?.kind === 'paid'
-                              ? `₹${historyDetailsReceipt.amount_paid.toLocaleString('en-IN', {
+                              ? `₹${historyDetailsReceipt.amount_paid.toLocaleString(locale === 'hi' ? 'hi-IN' : 'en-IN', {
                                   minimumFractionDigits: 2,
                                   maximumFractionDigits: 2,
                                 })}`
                               : Number(historyDetailsTicket.booking_fee_paid ?? 0) > 0
-                                ? `₹${Number(historyDetailsTicket.booking_fee_paid).toLocaleString('en-IN', {
+                                ? `₹${Number(historyDetailsTicket.booking_fee_paid).toLocaleString(locale === 'hi' ? 'hi-IN' : 'en-IN', {
                                     minimumFractionDigits: 2,
                                     maximumFractionDigits: 2,
                                   })}`
                                 : historyDetailsReceiptState?.status === 'loading'
-                                  ? 'Loading payment details'
-                                  : 'Unavailable'}
+                                  ? t('Loading payment details')
+                                  : t('Unavailable')}
                           />
                           {historyDetailsReceipt?.kind === 'paid' && (
                             <BookingHistoryDetailRow
-                              label="Paid At"
-                              value={new Date(historyDetailsReceipt.paid_at).toLocaleString('en-IN', {
+                              label={t('Paid At')}
+                              value={new Date(historyDetailsReceipt.paid_at).toLocaleString(locale === 'hi' ? 'hi-IN' : 'en-IN', {
                                 dateStyle: 'medium',
                                 timeStyle: 'short',
                                 timeZone: 'Asia/Kolkata',
@@ -5632,7 +5814,7 @@ function DoctorBookingDirectoryContent() {
                           )}
                         </>
                       ) : (
-                        <BookingHistoryDetailRow label="Amount Paid" value="₹0" />
+                        <BookingHistoryDetailRow label={t('Amount Paid')} value="₹0" />
                       )}
                     </dl>
                   </section>
@@ -5640,14 +5822,14 @@ function DoctorBookingDirectoryContent() {
                   {historyDetailsHasWalletEvent && (
                     <section className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2">
                       <h3 className="text-xs font-extrabold uppercase tracking-[0.12em] text-emerald-800">
-                        Wallet / Transaction Note
+                        {t('Wallet / Transaction Note')}
                       </h3>
                       <div className="mt-1 space-y-1 text-xs leading-5 text-emerald-900">
                         {historyDetailsHasWalletCreditUsed && (
-                          <p>1 free wallet credit was used for this booking.</p>
+                          <p>{t('1 free wallet credit was used for this booking.')}</p>
                         )}
                         {historyDetailsHasCancellationCredit && (
-                          <p>1 free token was credited to your wallet. No cash refund was issued.</p>
+                          <p>{t('1 free token was credited to your wallet. No cash refund was issued.')}</p>
                         )}
                       </div>
                     </section>
@@ -5655,7 +5837,7 @@ function DoctorBookingDirectoryContent() {
 
                   {historyDetailsReceiptState?.status === 'error' && (
                     <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
-                      {historyDetailsReceiptState.message}
+                      {t(historyDetailsReceiptState.message)}
                     </p>
                   )}
 
@@ -5667,7 +5849,7 @@ function DoctorBookingDirectoryContent() {
                     }}
                     className="flex w-full items-center justify-center rounded-xl bg-slate-900 px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-black"
                   >
-                    {historyDetailsIsPaid ? 'View Receipt' : 'View Slip'}
+                    {t(historyDetailsIsPaid ? 'View Receipt' : 'View Slip')}
                   </button>
                 </div>
               </div>
@@ -5687,12 +5869,12 @@ function DoctorBookingDirectoryContent() {
             <header className="flex items-center justify-between gap-4 border-b border-slate-100 bg-slate-50 px-5 py-4 print:hidden">
               <div>
                 <h2 id="patient-history-slip-title" className="text-base font-black text-slate-900">
-                  {hasOriginalPaymentEvidence(historySlipPreview.ticket, historySlipPreview.receipt)
+                  {t(hasOriginalPaymentEvidence(historySlipPreview.ticket, historySlipPreview.receipt)
                     ? 'View Receipt'
-                    : 'View Slip'}
+                    : 'View Slip')}
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Token {historySlipPreview.ticket.token_code}
+                  {t('Token')} {historySlipPreview.ticket.token_code}
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
@@ -5712,14 +5894,14 @@ function DoctorBookingDirectoryContent() {
                   }}
                   className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-black disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  Print / Save PDF
+                  {t('Print / Save PDF')}
                 </button>
                 <button
                   type="button"
                   onClick={() => closePortalHistoryView('history-slip', () => setShowHistorySlipPreview(false))}
                   className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-100"
                 >
-                  Close
+                  {t('Close')}
                 </button>
               </div>
             </header>
@@ -5728,11 +5910,11 @@ function DoctorBookingDirectoryContent() {
               {historySlipPreview.status === 'loading' ? (
                 <div className="py-16 text-center">
                   <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-4 border-blue-600 border-t-transparent" />
-                  <p className="text-xs font-bold text-slate-500">Loading booking slip...</p>
+                  <p className="text-xs font-bold text-slate-500">{t('Loading booking slip...')}</p>
                 </div>
               ) : historySlipPreview.status === 'error' ? (
                 <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm font-semibold text-rose-700">
-                  {historySlipPreview.message}
+                  {t(historySlipPreview.message)}
                 </p>
               ) : historySlipPreview.receipt ? (
                 <PrintableTokenSlip
@@ -5788,19 +5970,23 @@ function DoctorBookingDirectoryContent() {
         <div className="flex min-h-full flex-col gap-4">
           <div className="grid gap-3 rounded-2xl border border-blue-100 bg-white p-3 shadow-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:p-4">
             <div className="min-w-0">
-              <p className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-blue-600">Doctor</p>
+              <p className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-blue-600">{t('Doctor')}</p>
               <p className="mt-0.5 break-words text-sm font-black text-slate-900">{selectedDoctor.name}</p>
               <p className="mt-0.5 break-words text-xs text-slate-500">
-                {selectedDoctor.clinic_name || 'Clinic'} · Room {selectedDoctor.room_number}
+                {selectedDoctor.clinic_name || t('Clinic')} · {formatRoomLabel(selectedDoctor.room_number, locale)}
               </p>
             </div>
             <div className="min-w-0 rounded-xl bg-blue-50 px-3 py-2 sm:min-w-36">
-              <p className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-blue-600">Selected shift</p>
+              <p className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-blue-600">{t('Selected shift')}</p>
               <p className="mt-0.5 break-words text-xs font-black text-blue-900">
-                {selectedBookingSlot?.slot_name || 'Select a shift'}
+                {selectedBookingSlot
+                  ? translatePatientShiftName(locale, selectedBookingSlot.slot_name)
+                  : t('Select a shift')}
               </p>
               <p className="text-[11px] leading-4 text-slate-600">
-                {selectedBookingSlot ? formatDoctorSlotTiming(selectedBookingSlot) : 'Choose a shift below'}
+                {selectedBookingSlot
+                  ? formatPatientScheduleText(locale, formatDoctorSlotTiming(selectedBookingSlot))
+                  : t('Choose a shift below')}
               </p>
             </div>
           </div>
@@ -5818,20 +6004,20 @@ function DoctorBookingDirectoryContent() {
               {qrLocationStatus === 'idle' || qrLocationStatus === 'checking' ? (
                 <p className="flex items-center gap-2 font-semibold">
                   <LoaderCircle className="h-4 w-4 shrink-0 animate-spin" />
-                  Verifying clinic location...
+                  {t('Verifying clinic location...')}
                 </p>
               ) : qrLocationStatus === 'verified' ? (
                 <p className="font-medium">
-                  Location detected. The server checks whether you are within 200m for a free walk-in token; otherwise standard online booking rules apply.
+                  {t('Location detected. The server checks whether you are within 200m for a free walk-in token; otherwise standard online booking rules apply.')}
                 </p>
               ) : (
                 <div className="flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <p className="font-semibold">
-                      Please turn on your GPS to claim a free walk-in token (within 200m of the clinic).
+                      {t('Please turn on your GPS to claim a free walk-in token (within 200m of the clinic).')}
                     </p>
                     <p className="mt-1 text-amber-800">
-                      If location stays unavailable, standard online booking rules apply.
+                      {t('If location stays unavailable, standard online booking rules apply.')}
                     </p>
                   </div>
                   <button
@@ -5844,7 +6030,7 @@ function DoctorBookingDirectoryContent() {
                     }}
                     className="shrink-0 rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100 disabled:cursor-wait disabled:opacity-60"
                   >
-                    Retry GPS
+                    {t('Retry GPS')}
                   </button>
                 </div>
               )}
@@ -5854,7 +6040,7 @@ function DoctorBookingDirectoryContent() {
           {errorMsg && (
               <div className="mb-4 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-500 mt-0.5" />
-                <span className="leading-relaxed flex-1">{errorMsg}</span>
+                <span className="leading-relaxed flex-1">{t(errorMsg)}</span>
               </div>
             )}
 
@@ -5863,15 +6049,15 @@ function DoctorBookingDirectoryContent() {
               <ScrollReveal className="grid grid-cols-2 gap-3">
                 <div>
                   <p className="mb-1 text-xs font-bold uppercase tracking-wider text-slate-700">
-                    Booking Date
+                    {t('Booking Date')}
                   </p>
                   <p className="rounded-xl border border-slate-300 bg-slate-100 px-3 py-2.5 text-sm font-semibold text-slate-700">
-                    Today · {new Date(`${bookingDate}T12:00:00`).toLocaleDateString('en-IN')}
+                    {t('Today ·')} {new Date(`${bookingDate}T12:00:00`).toLocaleDateString(locale === 'hi' ? 'hi-IN' : 'en-IN')}
                   </p>
                 </div>
                 <div>
                   <label htmlFor="booking-slot" className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-700">
-                    OPD Slot *
+                    {t('OPD Slot *')}
                   </label>
                   <select
                     id="booking-slot"
@@ -5880,7 +6066,7 @@ function DoctorBookingDirectoryContent() {
                     onChange={(event) => setSelectedSlotId(event.target.value)}
                     className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-600"
                   >
-                    <option value="" disabled>Select a slot</option>
+                    <option value="" disabled>{t('Select a slot')}</option>
                     {selectedDoctor.slots.map((slot) => {
                       const unavailable = isBookingSlotUnavailable(
                         selectedDoctor,
@@ -5891,7 +6077,11 @@ function DoctorBookingDirectoryContent() {
                       );
                       return (
                         <option key={slot.id} value={slot.id} disabled={unavailable}>
-                          {slot.slot_name} ({formatDoctorSlotTiming(slot)}){selectedDoctorPausedShifts.includes(slot.slot_name) ? ' · Online bookings paused' : ''}
+                          {translatePatientShiftName(locale, slot.slot_name)} (
+                          {formatPatientScheduleText(locale, formatDoctorSlotTiming(slot))})
+                          {selectedDoctorPausedShifts.includes(slot.slot_name)
+                            ? ` · ${t('Online bookings paused')}`
+                            : ''}
                         </option>
                       );
                     })}
@@ -5900,29 +6090,29 @@ function DoctorBookingDirectoryContent() {
               </ScrollReveal>
               {selectedDoctor.slots.length === 0 && (
                 <p className="text-xs font-semibold text-amber-700">
-                  No OPD slots are configured for this doctor yet.
+                  {t('No OPD slots are configured for this doctor yet.')}
                 </p>
               )}
               {noAvailableBookingSlots && (
                 <p role="status" className="text-xs font-semibold text-amber-700">
                   {selectedDoctor.opd_status === 'PAUSED'
-                    ? 'OPD is temporarily paused. Please try booking again after the doctor resumes OPD.'
-                    : 'No OPD slots are available for booking today.'}
+                    ? t('OPD is temporarily paused. Please try booking again after the doctor resumes OPD.')
+                    : t('No OPD slots are available for booking today.')}
                 </p>
               )}
               {isSelectedBookingSlotPastEnd && (
                 <p role="status" className="text-xs font-semibold text-amber-700">
-                  This OPD slot has ended. Select another available slot to continue.
+                  {t('This OPD slot has ended. Select another available slot to continue.')}
                 </p>
               )}
               {isSelectedBookingSlotOnlinePaused && (
                 <p role="status" className="text-xs font-semibold text-blue-700">
-                  Online bookings are paused for this shift. Select another shift or contact the clinic.
+                  {t('Online bookings are paused for this shift. Select another shift or contact the clinic.')}
                 </p>
               )}
               <div>
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  Patient Full Name *
+                  {t('Patient Full Name *')}
                 </label>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -5933,7 +6123,7 @@ function DoctorBookingDirectoryContent() {
                     required
                     value={patientName}
                     onChange={(e) => setPatientName(e.target.value)}
-                    placeholder="Enter patient full name"
+                    placeholder={t('Enter patient full name')}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-10 pr-4 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                   />
                 </div>
@@ -5941,7 +6131,7 @@ function DoctorBookingDirectoryContent() {
 
               <div>
                 <label htmlFor="booking-patient-email" className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-700">
-                  Email Address
+                  {t('Email Address')}
                 </label>
                 <input
                   id="booking-patient-email"
@@ -5949,7 +6139,7 @@ function DoctorBookingDirectoryContent() {
                   autoComplete="email"
                   value={patientEmail}
                   onChange={(event) => setPatientEmail(event.target.value)}
-                  placeholder="name@example.com"
+                  placeholder={t('Email address')}
                   className="w-full rounded-xl border border-slate-300 bg-slate-50 px-4 py-2.5 text-sm text-slate-900 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-600"
                 />
               </div>
@@ -5957,7 +6147,7 @@ function DoctorBookingDirectoryContent() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                    Patient Age *
+                    {t('Patient Age *')}
                   </label>
                   <input
                     type="number"
@@ -5966,13 +6156,13 @@ function DoctorBookingDirectoryContent() {
                     max="120"
                     value={patientAge}
                     onChange={(e) => setPatientAge(e.target.value)}
-                    placeholder="Age"
+                    placeholder={t('Age')}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-4 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                    Gender *
+                    {t('Gender *')}
                   </label>
                   <select
                     required
@@ -5980,18 +6170,18 @@ function DoctorBookingDirectoryContent() {
                     onChange={(e) => setPatientGender(e.target.value)}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                   >
-                    <option value="">Select</option>
-                    <option value="female">Female</option>
-                    <option value="male">Male</option>
-                    <option value="other">Other</option>
-                    <option value="prefer-not-to-say">Prefer not to say</option>
+                    <option value="">{t('Select')}</option>
+                    <option value="female">{t('Female')}</option>
+                    <option value="male">{t('Male')}</option>
+                    <option value="other">{t('Other')}</option>
+                    <option value="prefer-not-to-say">{t('Prefer not to say')}</option>
                   </select>
                 </div>
               </div>
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  10-Digit Mobile Number *
+                  {t('10-Digit Mobile Number *')}
                 </label>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -6010,24 +6200,27 @@ function DoctorBookingDirectoryContent() {
                       setDailyBookingStatusError(false);
                       setDailyBookingStatusLoading(isValidIndianMobileNumber(nextPhone));
                     }}
-                    placeholder="e.g. 9876543210"
+                    placeholder={t('e.g. 9876543210')}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl pl-10 pr-4 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                   />
                 </div>
                 <span className="text-[10px] text-slate-400 block mt-1">
-                  This is the patient&apos;s contact number. The WhatsApp tracking link will be sent to your signed-in account&apos;s mobile number.
+                  {t('This is the patient’s contact number. The WhatsApp tracking link will be sent to your signed-in account’s mobile number.')}
                 </span>
               </div>
               <p className="pt-1 text-center text-[11px] text-slate-500">
                 {maxSelfServiceBookingsPerDay === null
-                  ? 'Loading your daily token allowance...'
+                  ? t('Loading your daily token allowance...')
                   : remainingSelfServiceBookingsPerDay !== null
-                    ? `Maximum ${maxSelfServiceBookingsPerDay} tokens per mobile number per day; ${remainingSelfServiceBookingsPerDay} token${remainingSelfServiceBookingsPerDay === 1 ? '' : 's'} remaining today.`
+                    ? t('Maximum {maximum} tokens per mobile number per day; {remaining} tokens remaining today.', {
+                      maximum: maxSelfServiceBookingsPerDay,
+                      remaining: remainingSelfServiceBookingsPerDay,
+                    })
                     : dailyBookingStatusLoading
-                      ? `Maximum ${maxSelfServiceBookingsPerDay} tokens per mobile number per day; checking remaining tokens...`
+                      ? t('Maximum {maximum} tokens per mobile number per day; checking remaining tokens...', { maximum: maxSelfServiceBookingsPerDay })
                       : dailyBookingStatusError
-                        ? `Maximum ${maxSelfServiceBookingsPerDay} tokens per mobile number per day; unable to check remaining tokens right now.`
-                        : `Maximum ${maxSelfServiceBookingsPerDay} tokens per mobile number per day; enter a valid mobile number to check how many remain.`}
+                        ? t('Maximum {maximum} tokens per mobile number per day; unable to check remaining tokens right now.', { maximum: maxSelfServiceBookingsPerDay })
+                        : t('Maximum {maximum} tokens per mobile number per day; enter a valid mobile number to check how many remain.', { maximum: maxSelfServiceBookingsPerDay })}
               </p>
             </div>
 
@@ -6040,7 +6233,7 @@ function DoctorBookingDirectoryContent() {
                   }}
                   className="min-h-11 flex-1 rounded-xl border border-slate-200 px-4 py-3 text-xs font-bold text-slate-600 transition-all duration-150 hover:bg-white active:scale-[0.97]"
                 >
-                  &larr; Back to details
+                  &larr; {t('Back to details')}
                 </button>
 
                 <button
@@ -6056,9 +6249,9 @@ function DoctorBookingDirectoryContent() {
                   <span>
                     {submitting
                       ? isClinicQrBooking && qrLocationStatus === 'checking'
-                        ? 'Verifying location...'
-                        : 'Processing...'
-                      : 'Confirm Token'}
+                        ? t('Verifying location...')
+                        : t('Processing')
+                      : t('Confirm Token')}
                   </span>
                 </button>
               </div>
@@ -6078,25 +6271,27 @@ function DoctorBookingDirectoryContent() {
             <div className="flex items-center justify-between mb-6 pb-3 border-b border-slate-100">
               <div>
                 <h3 id="patient-auth-title" className="text-lg font-black text-slate-900">
-                  {showPatientResetForm
+                  {t(showPatientResetForm
                     ? patientOtpSent ? 'Verify Password Reset' : 'Reset Patient Password'
                     : patientOtpSent && patientOtpPurpose === 'registration'
                       ? 'Verify Mobile Number'
                       : authTab === 'login'
                         ? 'Patient Login'
-                        : 'Create Patient Account'}
+                        : 'Create Patient Account')}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  {showPatientResetForm
+                  {t(showPatientResetForm
                     ? 'Reset your password using a code sent to your registered mobile number.'
                     : patientOtpSent && patientOtpPurpose === 'registration'
-                      ? `Enter the WhatsApp code sent to +91 ${phone.replace(/\D/g, '')}.`
-                      : 'Sign in with your registered email or mobile number and password.'}
+                      ? 'Enter the WhatsApp code sent to +91 {phone}.'
+                      : 'Sign in with your registered email or mobile number and password.', {
+                        phone: phone.replace(/\D/g, ''),
+                      })}
                 </p>
               </div>
               <button
                 type="button"
-                aria-label="Close patient sign-in"
+                aria-label={t('Close patient sign-in')}
                 onClick={() => {
                   setShowAuthModal(false);
                   setSelectedDoctor(null);
@@ -6133,7 +6328,7 @@ function DoctorBookingDirectoryContent() {
                   authTab === 'login' ? 'bg-white text-blue-600 shadow-xs' : 'text-slate-500'
                 }`}
               >
-                Existing User
+                {t('Existing User')}
               </button>
               <button
                 type="button"
@@ -6152,18 +6347,18 @@ function DoctorBookingDirectoryContent() {
                   authTab === 'register' ? 'bg-white text-blue-600 shadow-xs' : 'text-slate-500'
                 }`}
               >
-                New Register
+                {t('New Register')}
               </button>
             </div>}
 
             {authError && (
               <div role="alert" className="mb-4 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
-                {authError}
+                {t(authError)}
               </div>
             )}
             {authNotice && (
               <div role="status" className="mb-4 p-3 rounded-2xl bg-blue-50 border border-blue-200 text-blue-700 text-xs font-semibold">
-                {authNotice}
+                {t(authNotice)}
               </div>
             )}
 
@@ -6172,7 +6367,7 @@ function DoctorBookingDirectoryContent() {
                 <>
                   <div>
                     <label htmlFor="patient-auth-name" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                      Full Name *
+                      {t('Full Name *')}
                     </label>
                     <input
                       id="patient-auth-name"
@@ -6181,13 +6376,13 @@ function DoctorBookingDirectoryContent() {
                       autoComplete="name"
                       value={patientName}
                       onChange={(e) => setPatientName(e.target.value)}
-                      placeholder="Enter your full name"
+                      placeholder={t('Enter your full name')}
                       className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                     />
                   </div>
                   <div>
                     <label htmlFor="patient-auth-phone" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                      10-Digit Mobile Number *
+                      {t('10-Digit Mobile Number *')}
                     </label>
                     <input
                       id="patient-auth-phone"
@@ -6206,19 +6401,21 @@ function DoctorBookingDirectoryContent() {
                           setPatientOtpPurpose(null);
                         }
                       }}
-                      placeholder="e.g. 9876543210"
+                      placeholder={t('e.g. 9876543210')}
                       className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                     />
                     {patientOtpScheduledDeletionAt && (
                       <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900" role="status">
-                        An account with this number is scheduled for deletion on {formatAccountPurgeDate(patientOtpScheduledDeletionAt)}. Verify via WhatsApp OTP to restore your account now. After verification, set a new password; your existing email remains linked.
+                        {t('An account with this number is scheduled for deletion on {date}. Verify via WhatsApp OTP to restore your account now. After verification, set a new password; your existing email remains linked.', {
+                          date: formatAccountPurgeDate(patientOtpScheduledDeletionAt),
+                        })}
                       </p>
                     )}
                   </div>
                   {referralSystemEnabled && !patientOtpScheduledDeletionAt && (
                     <div>
                       <label htmlFor="patient-referral-code" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                        Referral Code (Optional)
+                        {t('Referral Code (Optional)')}
                       </label>
                       <input
                         id="patient-referral-code"
@@ -6227,10 +6424,10 @@ function DoctorBookingDirectoryContent() {
                         maxLength={10}
                         value={patientReferralCode}
                         onChange={(e) => setPatientReferralCode(e.target.value.replace(/[^a-zA-Z0-9]/g, '').slice(0, 10).toUpperCase())}
-                        placeholder="Enter a referral code if you have one"
+                        placeholder={t('Enter a referral code if you have one')}
                         className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                       />
-                      <p className="mt-1 text-[10px] text-slate-500">Leave blank if you do not have a referral code.</p>
+                      <p className="mt-1 text-[10px] text-slate-500">{t('Leave blank if you do not have a referral code.')}</p>
                     </div>
                   )}
                 </>
@@ -6239,7 +6436,7 @@ function DoctorBookingDirectoryContent() {
               {!showPatientResetForm && authTab === 'register' && !patientOtpScheduledDeletionAt && (
                 <div>
                   <label htmlFor="patient-auth-email" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                    Email Address *
+                    {t('Email Address')} *
                   </label>
                   <input
                     id="patient-auth-email"
@@ -6257,7 +6454,7 @@ function DoctorBookingDirectoryContent() {
                         setPatientOtp('');
                       }
                     }}
-                    placeholder="patient@example.com"
+                    placeholder={t('Email address')}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                   />
                 </div>
@@ -6266,7 +6463,7 @@ function DoctorBookingDirectoryContent() {
               {!showPatientResetForm && authTab === 'login' && !patientOtpSent && (
                 <div>
                   <label htmlFor="patient-auth-identifier" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                    Email or Mobile Number
+                    {t('Email or Mobile Number')}
                   </label>
                   <input
                     id="patient-auth-identifier"
@@ -6282,12 +6479,12 @@ function DoctorBookingDirectoryContent() {
                       setPatientOtpPurpose(null);
                       setResetPassword('');
                     }}
-                    placeholder="Email or 10-digit mobile number"
+                    placeholder={t('Email or 10-digit mobile number')}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                   />
                   {patientPhoneLengthError && (
                     <p role="alert" className="mt-1.5 text-xs font-medium text-rose-600">
-                      {patientPhoneLengthError}
+                      {t(patientPhoneLengthError)}
                     </p>
                   )}
                 </div>
@@ -6296,7 +6493,7 @@ function DoctorBookingDirectoryContent() {
               {showPatientResetForm && (
                 <div>
                   <label htmlFor="patient-reset-phone" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                    Registered Mobile Number *
+                    {t('Registered Mobile Number *')}
                   </label>
                   <input
                     id="patient-reset-phone"
@@ -6308,7 +6505,7 @@ function DoctorBookingDirectoryContent() {
                     value={resetPhone}
                     disabled={patientOtpSent}
                     onChange={(e) => setResetPhone(sanitizeMobileNumberInput(e.target.value))}
-                    placeholder="Enter your registered 10-digit mobile number"
+                    placeholder={t('Enter your registered 10-digit mobile number')}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden disabled:opacity-60"
                   />
                 </div>
@@ -6317,7 +6514,7 @@ function DoctorBookingDirectoryContent() {
               {patientOtpSent && patientOtpPurpose && (
                 <div>
                   <label htmlFor="patient-auth-otp" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                    WhatsApp verification code *
+                    {t('WhatsApp verification code')} *
                   </label>
                   <input
                     id="patient-auth-otp"
@@ -6328,7 +6525,7 @@ function DoctorBookingDirectoryContent() {
                     maxLength={6}
                     value={patientOtp}
                     onChange={(e) => setPatientOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="Enter 6-digit code"
+                    placeholder={t('Enter 6-digit code')}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm tracking-[0.3em] text-slate-900 placeholder:tracking-normal focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                   />
                   <button
@@ -6342,7 +6539,7 @@ function DoctorBookingDirectoryContent() {
                     }}
                     className="mt-2 text-xs font-semibold text-blue-600 hover:text-blue-700 hover:underline"
                   >
-                    {patientOtpPurpose === 'registration' ? 'Change registration details' : 'Change mobile number'}
+                    {t(patientOtpPurpose === 'registration' ? 'Change registration details' : 'Change mobile number')}
                   </button>
                   <button
                     type="button"
@@ -6351,17 +6548,17 @@ function DoctorBookingDirectoryContent() {
                     className="ml-3 mt-2 text-xs font-semibold text-blue-600 hover:text-blue-700 hover:underline disabled:cursor-not-allowed disabled:text-slate-400 disabled:no-underline"
                   >
                     {authLoading
-                      ? 'Sending...'
+                      ? t('Sending...')
                       : activePatientOtpCooldownSeconds > 0
-                        ? `Resend code in ${activePatientOtpCooldownSeconds}s`
-                        : 'Resend code'}
+                        ? t('Resend code in {seconds}s', { seconds: activePatientOtpCooldownSeconds })
+                        : t('Resend code')}
                   </button>
                 </div>
               )}
 
               {!showPatientResetForm && (authTab === 'register' || authTab === 'login') && <div>
                 <label htmlFor="patient-auth-password" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  Password *
+                  {t('Password')} *
                 </label>
                 <PasswordInput
                   id="patient-auth-password"
@@ -6372,7 +6569,7 @@ function DoctorBookingDirectoryContent() {
                   title={authTab === 'register' ? PASSWORD_REQUIREMENT : undefined}
                   value={authPassword}
                   onChange={(e) => setAuthPassword(e.target.value)}
-                  placeholder={authTab === 'register' ? 'Create a strong password' : 'Enter your password'}
+                  placeholder={t(authTab === 'register' ? 'Create a strong password' : 'Enter your password')}
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                 />
                 {authTab === 'register' && (
@@ -6388,14 +6585,14 @@ function DoctorBookingDirectoryContent() {
                     onChange={(event) => setRememberPatient(event.target.checked)}
                     className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                   />
-                  Remember me
+                  {t('Remember me')}
                 </label>
               )}
 
               {showPatientResetForm && patientOtpSent && (
                 <div>
                   <label htmlFor="patient-reset-new-password" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                    New Password *
+                    {t('New Password *')}
                   </label>
                   <PasswordInput
                     id="patient-reset-new-password"
@@ -6406,7 +6603,7 @@ function DoctorBookingDirectoryContent() {
                     title={PASSWORD_REQUIREMENT}
                     value={resetPassword}
                     onChange={(e) => setResetPassword(e.target.value)}
-                    placeholder="Create a strong password"
+                    placeholder={t('Create a strong password')}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-blue-600 focus:outline-hidden"
                   />
                   <p className="mt-1 text-[10px] leading-4 text-slate-500">{PASSWORD_REQUIREMENT}</p>
@@ -6417,7 +6614,7 @@ function DoctorBookingDirectoryContent() {
                 && (showPatientResetForm || authTab === 'register')
                 && activePatientOtpCooldownSeconds > 0 && (
                   <p role="status" className="text-xs font-medium text-slate-500">
-                    You can request another code in {activePatientOtpCooldownSeconds}s.
+                    {t('You can request another code in {seconds}s.', { seconds: activePatientOtpCooldownSeconds })}
                   </p>
                 )}
 
@@ -6431,9 +6628,9 @@ function DoctorBookingDirectoryContent() {
                   }
                   className="w-full mt-2 py-3.5 rounded-xl shadow-md text-xs font-black text-white bg-blue-600 hover:bg-blue-700 active:scale-95 disabled:opacity-50 transition-all cursor-pointer"
                 >
-                  {authLoading
+                  {t(authLoading
                     ? patientOtpSent ? 'Resetting password...' : 'Sending reset code...'
-                    : patientOtpSent ? 'Reset Password' : 'Send Reset Code'}
+                    : patientOtpSent ? 'Reset Password' : 'Send Reset Code')}
                 </button>
               ) : authTab === 'register' ? (
                 <button
@@ -6445,13 +6642,13 @@ function DoctorBookingDirectoryContent() {
                   }
                   className="w-full mt-2 py-3.5 rounded-xl shadow-md text-xs font-black text-white bg-blue-600 hover:bg-blue-700 active:scale-95 disabled:opacity-50 transition-all cursor-pointer"
                 >
-                  {authLoading
+                  {t(authLoading
                     ? patientOtpSent
                       ? patientOtpScheduledDeletionAt ? 'Restoring account...' : 'Verifying and registering...'
                       : 'Sending verification code...'
                     : patientOtpSent
                       ? patientOtpScheduledDeletionAt ? 'Verify & Restore' : 'Verify & Register'
-                      : 'Send Verification Code'}
+                      : 'Send Verification Code')}
                 </button>
               ) : (
                 <button
@@ -6459,7 +6656,7 @@ function DoctorBookingDirectoryContent() {
                   disabled={authLoading || (!isPatientEmail && !isPatientMobile) || !authPassword}
                   className="w-full mt-2 py-3.5 rounded-xl shadow-md text-xs font-black text-white bg-blue-600 hover:bg-blue-700 active:scale-95 disabled:opacity-50 transition-all cursor-pointer"
                 >
-                  {authLoading ? 'Signing in...' : 'Login with Password'}
+                  {t(authLoading ? 'Signing in...' : 'Login with Password')}
                 </button>
               )}
               {showPatientResetForm ? (
@@ -6476,7 +6673,7 @@ function DoctorBookingDirectoryContent() {
                   }}
                   className="w-full rounded-xl py-2 text-xs font-bold text-blue-600 hover:bg-blue-50"
                 >
-                  Back to patient login
+                  {t('Back to patient login')}
                 </button>
               ) : authTab === 'login' && !patientOtpSent && (
                 <button
@@ -6493,7 +6690,7 @@ function DoctorBookingDirectoryContent() {
                   }}
                   className="w-full rounded-xl py-2 text-xs font-bold text-blue-600 hover:bg-blue-50"
                 >
-                  Forgot password?
+                  {t('Forgot password?')}
                 </button>
               )}
             </form>
@@ -6513,7 +6710,7 @@ function DoctorBookingDirectoryContent() {
             transform: scheduleTooltip.above ? 'translate(-50%, -100%)' : 'translateX(-50%)',
           }}
         >
-          {scheduleTooltip.text}
+          {t(scheduleTooltip.text)}
         </div>,
         document.body
       )}
@@ -6540,15 +6737,15 @@ function DoctorBookingDirectoryContent() {
           >
             <header className="flex items-start justify-between gap-4 border-b border-slate-100 bg-slate-50/80 px-5 py-4 sm:px-6">
               <div>
-                <span className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-blue-600">Patient account</span>
-                <h2 id="patient-settings-title" className="mt-1 text-lg font-black text-slate-900">Patient Settings</h2>
-                <p className="mt-0.5 text-xs text-slate-500">Review and update your profile details.</p>
+                <span className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-blue-600">{t('Patient account')}</span>
+                <h2 id="patient-settings-title" className="mt-1 text-lg font-black text-slate-900">{t('Patient Settings')}</h2>
+                <p className="mt-0.5 text-xs text-slate-500">{t('Review and update your profile details.')}</p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowPatientSettingsModal(false)}
                 disabled={patientSettingsSaving}
-                aria-label="Close Patient Settings"
+                aria-label={t('Close Patient Settings')}
                 className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-400 transition hover:bg-slate-200 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <XCircle className="h-5 w-5" />
@@ -6558,7 +6755,7 @@ function DoctorBookingDirectoryContent() {
             <form onSubmit={(event) => void handleSavePatientSettings(event)} className="flex min-h-0 flex-1 flex-col">
               <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 sm:p-6">
                 <label className="block text-xs font-bold text-slate-700">
-                  Full Name
+                  {t('Full Name')}
                   <input
                     type="text"
                     autoComplete="name"
@@ -6571,17 +6768,17 @@ function DoctorBookingDirectoryContent() {
                 </label>
 
                 <label className="block text-xs font-bold text-slate-700">
-                  Email Address
+                  {t('Email Address')}
                   <input
                     type="email"
                     autoComplete="email"
                     value={patientSettingsEmail}
                     onChange={(event) => setPatientSettingsEmail(event.target.value)}
-                    placeholder="name@example.com"
+                    placeholder={t('Email address')}
                     className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 outline-none transition focus:border-blue-400 focus:bg-white focus:ring-4 focus:ring-blue-100"
                   />
                   <span className="mt-1 block text-[10px] font-medium leading-4 text-slate-500">
-                    Confirm the email change from the link sent to your new address.
+                    {t('Confirm the email change from the link sent to your new address.')}
                   </span>
                 </label>
 
@@ -6605,7 +6802,7 @@ function DoctorBookingDirectoryContent() {
 
                 <div className="grid grid-cols-2 gap-3">
                   <label className="block text-xs font-bold text-slate-700">
-                    Age
+                    {t('Age')}
                     <input
                       type="number"
                       min="0"
@@ -6617,17 +6814,17 @@ function DoctorBookingDirectoryContent() {
                     />
                   </label>
                   <label className="block text-xs font-bold text-slate-700">
-                    Gender
+                    {t('Gender')}
                     <select
                       value={patientSettingsGender}
                       onChange={(event) => setPatientSettingsGender(event.target.value)}
                       className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 outline-none transition focus:border-blue-400 focus:bg-white focus:ring-4 focus:ring-blue-100"
                     >
-                      <option value="">Select</option>
-                      <option value="female">Female</option>
-                      <option value="male">Male</option>
-                      <option value="other">Other</option>
-                      <option value="prefer-not-to-say">Prefer not to say</option>
+                      <option value="">{t('Select')}</option>
+                      <option value="female">{t('Female')}</option>
+                      <option value="male">{t('Male')}</option>
+                      <option value="other">{t('Other')}</option>
+                      <option value="prefer-not-to-say">{t('Prefer not to say')}</option>
                     </select>
                   </label>
                 </div>
@@ -6638,9 +6835,9 @@ function DoctorBookingDirectoryContent() {
                       <Trash2 className="h-4 w-4" />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <h3 className="text-xs font-bold text-rose-900">Delete account</h3>
+                      <h3 className="text-xs font-bold text-rose-900">{t('Delete account')}</h3>
                       <p className="mt-1 text-[10px] leading-4 text-rose-800">
-                        Schedule your account for deletion. You can restore it by signing in within 30 days.
+                        {t('Schedule your account for deletion. You can restore it by signing in within 30 days.')}
                       </p>
                       <button
                         type="button"
@@ -6648,7 +6845,7 @@ function DoctorBookingDirectoryContent() {
                         disabled={patientDeleteLoading}
                         className="mt-3 min-h-10 rounded-xl border border-rose-300 bg-white px-3.5 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
                       >
-                        Delete account
+                        {t('Delete account')}
                       </button>
                     </div>
                   </div>
@@ -6656,12 +6853,12 @@ function DoctorBookingDirectoryContent() {
 
                 {patientSettingsError && (
                   <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs font-semibold text-rose-700">
-                    {patientSettingsError}
+                    {t(patientSettingsError)}
                   </p>
                 )}
                 {patientSettingsMessage && (
                   <p role="status" aria-live="polite" className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs font-semibold text-emerald-700">
-                    {patientSettingsMessage}
+                    {t(patientSettingsMessage)}
                   </p>
                 )}
               </div>
@@ -6673,14 +6870,14 @@ function DoctorBookingDirectoryContent() {
                   disabled={patientSettingsSaving}
                   className="min-h-11 flex-1 rounded-xl border border-slate-200 px-4 py-3 text-xs font-bold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  Close
+                  {t('Close')}
                 </button>
                 <button
                   type="submit"
                   disabled={patientSettingsSaving}
                   className="min-h-11 flex-1 rounded-xl bg-blue-600 px-4 py-3 text-xs font-black text-white shadow-md transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {patientSettingsSaving ? 'Saving...' : 'Save Profile'}
+                  {t(patientSettingsSaving ? 'Saving...' : 'Save Profile')}
                 </button>
               </footer>
             </form>

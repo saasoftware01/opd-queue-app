@@ -9,6 +9,7 @@ import {
   normalizeStoredMobileNumber,
   sanitizeMobileNumberInput,
 } from '@/lib/mobile-number';
+import { usePatientLocale } from '@/lib/i18n/patient-i18n';
 
 type Audience = 'clinic' | 'patient';
 
@@ -33,6 +34,7 @@ export default function VerifiedPhoneEditor({
   initialPhone,
   onVerified,
 }: VerifiedPhoneEditorProps) {
+  const { t } = usePatientLocale();
   const initialDigits = getPhoneDigits(initialPhone);
   const [phone, setPhone] = useState(initialDigits);
   const [otp, setOtp] = useState('');
@@ -94,7 +96,7 @@ export default function VerifiedPhoneEditor({
     setOtpPhone(mobile);
     setOtp('');
     setCooldownSeconds(retrySeconds ?? 60);
-    setStatusMessage(`A WhatsApp verification code was sent to +91 ${mobile}.`);
+    setStatusMessage('A WhatsApp verification code was sent to +91 {phone}.');
   };
 
   const handleSendOtp = async () => {
@@ -183,7 +185,7 @@ export default function VerifiedPhoneEditor({
   return (
     <div className="space-y-3">
       <label className="block text-xs font-bold text-slate-700">
-        Account mobile number
+        {t('Account mobile number')}
         <span className="relative mt-1.5 block">
           <Phone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
@@ -200,7 +202,7 @@ export default function VerifiedPhoneEditor({
               setErrorMessage('');
               setStatusMessage('');
             }}
-            placeholder="10-digit mobile number"
+            placeholder={t('10-digit mobile number')}
             className="w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-9 pr-3.5 text-sm text-slate-900 outline-none transition focus:border-blue-400 focus:bg-white focus:ring-4 focus:ring-blue-100"
           />
         </span>
@@ -208,14 +210,14 @@ export default function VerifiedPhoneEditor({
 
       {otpSent && (
         <label className="block text-xs font-bold text-slate-700">
-          WhatsApp verification code
+          {t('WhatsApp verification code')}
           <input
             type="text"
             inputMode="numeric"
             autoComplete="one-time-code"
             value={otp}
             onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}
-            placeholder="Enter 6-digit code"
+            placeholder={t('Enter 6-digit code')}
             className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm tracking-[0.3em] text-slate-900 outline-none transition focus:border-blue-400 focus:bg-white focus:ring-4 focus:ring-blue-100"
           />
         </label>
@@ -224,13 +226,13 @@ export default function VerifiedPhoneEditor({
       {errorMessage && (
         <p role="alert" className="flex items-start gap-1.5 text-[11px] leading-4 text-rose-600">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>{errorMessage}</span>
+          <span>{t(errorMessage)}</span>
         </p>
       )}
       {statusMessage && (
         <p role="status" className="flex items-start gap-1.5 text-[11px] leading-4 text-emerald-700">
           <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>{statusMessage}</span>
+          <span>{t(statusMessage, { phone: otpPhone })}</span>
         </p>
       )}
 
@@ -243,12 +245,12 @@ export default function VerifiedPhoneEditor({
         >
           <ShieldCheck className="h-3.5 w-3.5" />
           {loading
-            ? 'Please wait…'
+            ? t('Please wait…')
             : otpSent
-              ? 'Verify & update number'
+              ? t('Verify & update number')
               : cooldownSeconds > 0
-                ? `Try again in ${cooldownSeconds}s`
-                : 'Verify new number'}
+                ? t('Try again in {seconds}s', { seconds: cooldownSeconds })
+                : t('Verify new number')}
         </button>
         {otpSent && (
           <button
@@ -257,12 +259,14 @@ export default function VerifiedPhoneEditor({
             disabled={loading || cooldownSeconds > 0}
             className="text-xs font-semibold text-blue-700 hover:underline disabled:cursor-not-allowed disabled:text-slate-400 disabled:no-underline"
           >
-            {cooldownSeconds > 0 ? `Resend code in ${cooldownSeconds}s` : 'Resend code'}
+            {cooldownSeconds > 0
+              ? t('Resend code in {seconds}s', { seconds: cooldownSeconds })
+              : t('Resend code')}
           </button>
         )}
       </div>
       <p className="text-[10px] leading-4 text-slate-500">
-        A code will be sent to the new number. It updates your account sign-in and recovery number.
+        {t('A code will be sent to the new number. It updates your account sign-in and recovery number.')}
       </p>
     </div>
   );
